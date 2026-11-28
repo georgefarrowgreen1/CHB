@@ -18919,6 +18919,7 @@ const __homeSeo = {
     schema: __chbLandedRouted ? '' : __seoGraph?.textContent,
 };
 const __listingSeo = new Map();
+const __listingSeoPending = new Set();
 
 const __cottageSsr = (() => {
     try {
@@ -18951,15 +18952,20 @@ function seedCottagePage() {
 // Fetch metadata after an in-app transition so the homepage does not download
 // every cottage's structured data. The listing is already visible by this point.
 async function loadRouteSeo(propKey, path) {
-    if (__cottageSsr?.key === propKey || __listingSeo.has(propKey)) return;
+    const url = SITE_ORIGIN + path;
+    if (__cottageSsr?.seo?.url === url || __listingSeo.has(path) || __listingSeoPending.has(path)) return;
+    __listingSeoPending.add(path);
     try {
         const response = await fetch(path + '?metadata=1');
         if (!response.ok) return;
         const data = await response.json();
-        if (data?.url !== SITE_ORIGIN + path || !data.schema) return;
-        __listingSeo.set(propKey, data);
+        if (data?.url !== url || !data.schema) return;
+        __listingSeo.set(path, data);
         if (activeFrontProperty === propKey && location.pathname === path) updateRouteSeo(propKey);
-    } catch (e) {}
+    } catch (e) {
+    } finally {
+        __listingSeoPending.delete(path);
+    }
 }
 
 // The same PHP builder supplies both the first response and in-app transitions.
@@ -18969,11 +18975,12 @@ function updateRouteSeo(propKey) {
         if (__suppressRouteSync && document.querySelector('link[rel="canonical"]')?.getAttribute('href') === __cottageSsr.seo?.url)
             return;
     }
-    const saved = propKey && __cottageSsr?.key === propKey ? __cottageSsr.seo : null;
-    const data = saved || __listingSeo.get(propKey);
+    const path = propKey ? '/cottages/' + COTTAGE_SLUGS[propKey] : '/';
+    const url = SITE_ORIGIN + path;
+    const saved = propKey && __cottageSsr?.seo?.url === url ? __cottageSsr.seo : null;
+    const data = saved || __listingSeo.get(path);
     const content = propKey && propertyContent[propKey];
     const name = data?.name || (content && (siteContent[propKey + '-title'] || content.title));
-    const url = propKey ? (data?.url || SITE_ORIGIN + '/cottages/' + COTTAGE_SLUGS[propKey]) : SITE_ORIGIN + '/';
     const title = propKey ? (data?.title || decodeEntities(name || 'Holiday cottage') + ' | Blakeney holiday cottage') : __homeSeo.title;
     const desc = propKey
         ? (data?.description || decodeEntities(name || 'Self-catering cottage') + ' in Blakeney, North Norfolk. Book directly with the owner.')
