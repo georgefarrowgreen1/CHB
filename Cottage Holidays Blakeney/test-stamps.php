@@ -85,7 +85,7 @@ stmc(strpos($db, 'new ChbPDO(') !== false && preg_match('/new\s+\\\\?PDO\s*\(/',
 const STAMP_OWN_CONNECTIONS = [
     // Readers: they write nothing.
     'cottage.php' => 'read', 'experiences-page.php' => 'read', 'home.php' => 'read', 'review.php' => 'read',
-    'sitemap.php' => 'read', 'status.php' => 'read',
+    'public-pages-lib.php' => 'read', 'status.php' => 'read',
     // The two public reporters: an entity-less activity row, which no stamped reader lists.
     'blocked.php' => 'noise', 'csp-report.php' => 'noise',
 ];
