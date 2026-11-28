@@ -155,25 +155,6 @@ function seo_property(array $p, array $content, array $images): array
     ];
 }
 
-// The client uses this same PHP output for in-app navigation. No extra queries,
-// and no archived or private cottages in the search metadata.
-function seo_catalog(array $properties, array $content): array
-{
-    $out = [];
-    foreach ($properties as $p) {
-        if (empty($p['prop_key']) || !empty($p['archived_at']) || !empty($p['archived']) || !empty($p['unlisted'])) {
-            continue;
-        }
-        $key = $p['prop_key'];
-        $images = cottage_public_images($content['images-' . $key] ?? []);
-        if (!$images) {
-            $images = cottage_public_images([$content[ssr_card_keys($key)['img']] ?? '']);
-        }
-        $out[$key] = seo_property($p, $content, $images);
-    }
-    return $out;
-}
-
 function seo_head(string $html, array $seo): string
 {
     $replace = static function (string $pattern, string $value) use (&$html): void {

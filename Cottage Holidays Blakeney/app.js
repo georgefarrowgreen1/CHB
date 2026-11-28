@@ -7,7 +7,7 @@
 // the window properties when the bundle loads. Deploy checklist: bump ADMIN_V
 // whenever admin.js changes (it is the ?v= cache-buster).
 // ============================================================
-const ADMIN_BUNDLE_V = 809;
+const ADMIN_BUNDLE_V = 810;
 // admin.css is the owner-only stylesheet, split out of app.css so guests never
 // download it. Injected here (not a static <link>) and version-stamped on its
 // own — bump when admin.css changes. Kept OUT of the sw.js CORE precache.
@@ -10154,7 +10154,6 @@ async function liveUpdateTick() {
         // One round-trip instead of three; each loader still falls back to its
         // own endpoint if the combined payload is missing its part.
         const boot = await fetchBootstrap();
-        rememberRouteSeo(boot);
         await Promise.all([
             loadRates(boot && boot.rates).catch(() => {}),
             loadContent(boot && boot.content).catch(() => {}),
@@ -10238,7 +10237,6 @@ window.addEventListener('DOMContentLoaded', async () => {
         // revealing, and each falls back to its own endpoint if the combined
         // payload is unavailable or missing its part.
         const boot = await fetchBootstrap();
-        rememberRouteSeo(boot);
         await Promise.all([
             loadRates(boot && boot.rates).catch((e) => console.error('loadRates', e)),
             loadContent(boot && boot.content).catch((e) => console.error('loadContent', e)),
@@ -18920,7 +18918,7 @@ const __homeSeo = {
     image: __chbLandedRouted ? '' : document.querySelector('meta[property="og:image"]')?.getAttribute('content'),
     schema: __chbLandedRouted ? '' : __seoGraph?.textContent,
 };
-let __seoCatalog = {};
+const __listingSeo = new Map();
 
 const __cottageSsr = (() => {
     try {
@@ -18950,8 +18948,18 @@ function seedCottagePage() {
     if (page.location) siteContent[key + '-location'] = page.location;
 }
 
-function rememberRouteSeo(boot) {
-    if (boot && boot.seo) __seoCatalog = boot.seo;
+// Fetch metadata after an in-app transition so the homepage does not download
+// every cottage's structured data. The listing is already visible by this point.
+async function loadRouteSeo(propKey, path) {
+    if (__cottageSsr?.key === propKey || __listingSeo.has(propKey)) return;
+    try {
+        const response = await fetch(path + '?metadata=1');
+        if (!response.ok) return;
+        const data = await response.json();
+        if (data?.url !== SITE_ORIGIN + path || !data.schema) return;
+        __listingSeo.set(propKey, data);
+        if (activeFrontProperty === propKey && location.pathname === path) updateRouteSeo(propKey);
+    } catch (e) {}
 }
 
 // The same PHP builder supplies both the first response and in-app transitions.
@@ -18961,9 +18969,8 @@ function updateRouteSeo(propKey) {
         if (__suppressRouteSync && document.querySelector('link[rel="canonical"]')?.getAttribute('href') === __cottageSsr.seo?.url)
             return;
     }
-    const seo = propKey && (Object.prototype.hasOwnProperty.call(__seoCatalog, propKey) ? __seoCatalog[propKey] : null);
     const saved = propKey && __cottageSsr?.key === propKey ? __cottageSsr.seo : null;
-    const data = saved || seo;
+    const data = saved || __listingSeo.get(propKey);
     const content = propKey && propertyContent[propKey];
     const name = data?.name || (content && (siteContent[propKey + '-title'] || content.title));
     const url = propKey ? (data?.url || SITE_ORIGIN + '/cottages/' + COTTAGE_SLUGS[propKey]) : SITE_ORIGIN + '/';
@@ -18995,6 +19002,7 @@ function syncCottageUrl(propKey) {
     const url = '/cottages/' + slug;
     if (!__suppressRouteSync) chbRoutePush({ cottage: propKey }, url);
     updateRouteSeo(propKey);
+    loadRouteSeo(propKey, url);
 }
 // A ROUTE CHANGE WAITS FOR AN OVERLAY'S BACK TO LAND. Leaving a cottage page with
 // Messages open closed the chat (an async history.back()) and pushed "/" before
@@ -22354,7 +22362,7 @@ const CHB_SK_CARD = '<div class="card glass-panel sk-card"><div class="skeleton 
 // the file short, the footer keeps showing "—" instead of this number.
 // Bump the value whenever a new version is shipped.
 (function () {
-    const BUILD = 'chbseo261128';
+    const BUILD = 'chbseo261128r2';
     /** @type {any} */ (window).__BUILD = BUILD; // exposed so the version watcher can detect new releases
     const el = document.getElementById('build-stamp');
     if (el) el.textContent = BUILD;

@@ -2335,6 +2335,12 @@ $cottageShell = $shellGet($shellRoutes[2]);
 it_check('the cottage has its own shell and server-rendered heading',
     $cottageShell['etag'] !== '' && $cottageShell['etag'] !== $homeTag
     && preg_match('/<h1\b[^>]*\bid="prop-title"[^>]*>[^<]+<\/h1>/', $cottageShell['raw']) === 1);
+$metadata = $shellGet($shellRoutes[2] . '?metadata=1');
+preg_match('#<script type="application/ld\+json" id="seo-graph">(.*?)</script>#s', $cottageShell['raw'], $cottageGraph);
+$routeSeo = json_decode($metadata['raw'], true);
+it_check('cottage metadata requested in the app matches the direct response', $metadata['code'] === 200
+    && isset($routeSeo['schema'], $cottageGraph[1]) && $routeSeo['schema'] === json_decode($cottageGraph[1], true));
+it_check('the metadata request also rejects unknown cottages', $shellGet('/cottages/missing-fixture?metadata=1')['code'] === 404);
 // The other half: sw.js listed BOTH './' and 'index.html', which htaccess rewrites
 // to the same home.php — so a new install downloaded the shell twice.
 $swSrc = (string) file_get_contents(__DIR__ . '/sw.js');

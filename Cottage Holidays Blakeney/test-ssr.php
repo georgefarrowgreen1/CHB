@@ -206,15 +206,13 @@ $seoContent = $cottageContent + [
     'images-21a' => ['uploads/westgate.jpg'],
     'occupancy-jollyboat' => ['maxAdults' => 2, 'maxChildren' => 0, 'maxTotal' => 2],
 ];
-$seo = seo_catalog($props, $seoContent);
 $same = seo_property($props[1], $seoContent, $gallery);
 $graph = $same['schema']['@graph'];
-ssc('the app and first response share the same description, URL and graph', $seo['jollyboat'] === $same
-    && $same['description'] === 'A cottage for two near Blakeney Quay.'
+ssc('published metadata supplies the custom description and canonical URL', $same['description'] === 'A cottage for two near Blakeney Quay.'
     && $same['url'] === SEO_ORIGIN . '/cottages/jollyboat');
-ssc('private or archived cottages never enter the navigation catalogue', array_keys($seo) === ['21a', 'jollyboat', 'boathouse']);
+$westgate = seo_property($props[0], $seoContent, $seoContent['images-21a']);
 ssc('each rental has its own photos and the published occupancy', $graph[1]['image'][0] === SEO_ORIGIN . '/uploads/jollyboat.jpg'
-    && $seo['21a']['image'] === SEO_ORIGIN . '/uploads/westgate.jpg'
+    && $westgate['image'] === SEO_ORIGIN . '/uploads/westgate.jpg'
     && $graph[1]['containsPlace']['occupancy']['value'] === 2);
 $head = seo_head($shell, $same);
 preg_match('#<script type="application/ld\+json" id="seo-graph">(.*?)</script>#s', $head, $ld);

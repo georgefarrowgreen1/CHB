@@ -79,6 +79,15 @@ try {
     if (!$images) {
         $images = cottage_public_images([$content[ssr_card_keys($key)['img']] ?? '']);
     }
+    $seo = seo_property($property, $content, $images);
+    if (($_GET['metadata'] ?? '') === '1') {
+        $json = seo_json($seo);
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store');
+        header('X-Robots-Tag: noindex');
+        echo $json;
+        return;
+    }
 
     $html = file_get_contents(__DIR__ . '/index.html');
     if (!is_string($html)) {
@@ -87,7 +96,6 @@ try {
     // Keep the home hero available if the guest navigates back, without
     // preloading it on a route whose initial view is the cottage.
     $html = inject_live_hero($html, ssr_str($content, 'hero-bg'), 'https://cottageholidaysblakeney.co.uk', false);
-    $seo = seo_property($property, $content, $images);
     $out = cottage_ssr_body(seo_head($html, $seo), cottage_public_data($property, $content, $images, $seo));
 } catch (\Throwable $e) {
     // A temporary database or build problem is not an indexable homepage at a

@@ -72,13 +72,6 @@ foreach ([
     }
 }
 
-// No extra database reads: the route metadata uses the public records already
-// loaded above. The rendered document has its own copy for direct visits.
-if (isset($payload['rates']['properties'], $payload['content']['content'])) {
-    require_once __DIR__ . '/seo-lib.php';
-    $payload['seo'] = seo_catalog($payload['rates']['properties'], (array) $payload['content']['content']);
-}
-
 $body = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 if ($body === false) {
     json_out(['error' => 'Response encoding error'], 500);
