@@ -7,7 +7,7 @@
 // the window properties when the bundle loads. Deploy checklist: bump ADMIN_V
 // whenever admin.js changes (it is the ?v= cache-buster).
 // ============================================================
-const ADMIN_BUNDLE_V = 808;
+const ADMIN_BUNDLE_V = 809;
 // admin.css is the owner-only stylesheet, split out of app.css so guests never
 // download it. Injected here (not a static <link>) and version-stamped on its
 // own — bump when admin.css changes. Kept OUT of the sw.js CORE precache.
@@ -2293,6 +2293,7 @@ try {
 // owner can see which pages hold attention. Skipped for the owner's own browsing.
 let __viewKey = null,
     __viewAt = 0;
+let __trackLanding = true;
 function flushDwell() {
     if (!__viewKey || !__viewAt) {
         __viewAt = 0;
@@ -2318,11 +2319,13 @@ function trackView(viewId, prop) {
     __viewKey = viewId || 'view-main';
     __viewAt = Date.now();
     try {
-        apiPost('track.php', {
-            path: viewId || 'view-main',
-            prop: prop || '',
-            source: __utmSource,
-        }).catch(() => {});
+        /** @type {{path: string, prop: string, source: string, ref?: string}} */
+        const data = { path: viewId || 'view-main', prop: prop || '', source: __utmSource };
+        if (__trackLanding) {
+            __trackLanding = false;
+            if (document.referrer) data.ref = new URL(document.referrer).origin;
+        }
+        apiPost('track.php', data).catch(() => {});
     } catch (e) {}
 }
 // Flush dwell when the tab is hidden / unloaded; resume timing when it returns.
@@ -2420,7 +2423,10 @@ window.addEventListener('pagehide', chbPerfSend);
 function trackEvent(name, prop) {
     if (document.body.classList.contains('owner-mode')) return;
     try {
-        apiPost('track.php', { event: name, prop: prop || '', source: __utmSource }).catch(
+        const ref = (/** @type {any} */ (window)).__chbOrganicRef;
+        const data = { event: name, prop: prop || '', source: __utmSource };
+        if (name === 'enquiry_submit' && ref) Object.assign(data, { organic_ref: ref });
+        apiPost('track.php', data).catch(
             () => {},
         );
     } catch (e) {}
@@ -3244,6 +3250,18 @@ function chbNavCurrent(viewId) {
     });
 })();
 
+// Match the server's lead-photo candidates so replacing the first paint can
+// reuse the same resource. The remaining cells can wait until they are visible.
+function galleryPhotoHtml(src, name, lead, thumb = false) {
+    const size = thumb ? 640 : 900;
+    const responsive = /^uploads\/[A-Za-z0-9._-]+\.(jpe?g|png|webp)$/i.test(src);
+    const widths = thumb ? [320, 480, 640, 900] : [320, 480, 640, 900, 1200, 1600];
+    const sizes = thumb ? '(max-width: 899px) 100vw, 25vw' : '(max-width: 899px) 100vw, (max-width: 1199px) 50vw, 600px';
+    const srcset = responsive ? ' srcset="' + escapeHtml(widths.map((w) => resizedUrl(src, w) + ' ' + w + 'w').join(', ')) + '" sizes="' + sizes + '"' : '';
+    return '<img src="' + escapeHtml(resizedUrl(src, size)) + '"' + srcset
+        + ' alt="' + escapeHtml('Photo of ' + name) + '" ' + (lead ? 'fetchpriority="high"' : 'loading="lazy"') + ' decoding="async">';
+}
+
 // Build the gallery slides dynamically from an array of image URLs, so a
 // property can have any number of photos (1, 3, 20…). Clamps the current
 // slide index and updates the edit-bar hint.
@@ -3287,6 +3305,8 @@ function renderGallery(images) {
     const gwrap = track.parentElement;
     if (gwrap) gwrap.querySelectorAll('.gallery-nav').forEach((b) => { /** @type {HTMLElement} */ (b).style.display = list.filter(Boolean).length > 1 ? '' : 'none'; });
     renderGalleryGrid(list);
+    document.getElementById('view-21a')?.classList.add('gallery-ready');
+    document.getElementById('cottage-ssr-photo')?.remove();
 }
 // Desktop-only Airbnb-style photo grid (1 big + up to 4 small) built from the
 // same image list; tapping a cell opens the lightbox.
@@ -3316,7 +3336,7 @@ function renderGalleryGrid(list) {
     let html = imgs
         .map(
             (src, i) =>
-                `<div class="gg-cell${i === 0 ? big : ''}" style="background-image:url('${escapeHtml(chbCssUrl(resizedUrl(src, i === 0 ? 1000 : 560)))}')" role="button" tabindex="0" aria-label="Photo ${i + 1} of ${n} — ${escapeHtml(ggName)}" ${chbAttrs('openLightbox', i)} data-act-keydown="ggKey" data-arg="${i}"></div>`,
+                `<div class="gg-cell${i === 0 ? big : ''}" role="button" tabindex="0" aria-label="Photo ${i + 1} of ${n} — ${escapeHtml(ggName)}" ${chbAttrs('openLightbox', i)} data-act-keydown="ggKey" data-arg="${i}">${galleryPhotoHtml(src, ggName, i === 0, i > 0)}</div>`,
         )
         .join('');
     const total = Array.isArray(list) ? list.filter(Boolean).length : 0;
@@ -3347,11 +3367,9 @@ function loadGallerySlides(trackId) {
         if (!near) continue;
         const s = slides[i];
         const bg = s.getAttribute('data-bg');
-        if (bg && !s.style.backgroundImage) {
-            // Load a size that fits this slide (× device pixel ratio) instead of the
-            // full 2000px original — big data/LCP win on phones.
-            const px = (s.clientWidth || 800) * (window.devicePixelRatio || 1);
-            s.style.backgroundImage = `url('${chbCssUrl(resizedUrl(bg, px))}')`;
+        if (bg && !s.querySelector('img')) {
+            const name = propertyMeta[activeFrontProperty]?.name || 'the cottage';
+            s.innerHTML = galleryPhotoHtml(bg, name, i === cur);
         }
     }
 }
@@ -10136,6 +10154,7 @@ async function liveUpdateTick() {
         // One round-trip instead of three; each loader still falls back to its
         // own endpoint if the combined payload is missing its part.
         const boot = await fetchBootstrap();
+        rememberRouteSeo(boot);
         await Promise.all([
             loadRates(boot && boot.rates).catch(() => {}),
             loadContent(boot && boot.content).catch(() => {}),
@@ -10146,9 +10165,7 @@ async function liveUpdateTick() {
         try {
             renderCardPrices();
         } catch (e) {}
-        try {
-            renderSeoText();
-        } catch (e) {}
+
         try {
             renderReviews();
         } catch (e) {}
@@ -10182,6 +10199,7 @@ function startLiveUpdates() {
 
 window.addEventListener('DOMContentLoaded', async () => {
     try {
+        seedCottagePage();
         applySavedTheme();
         // The Messages button's faces, from this device's copy.
         try {
@@ -10220,6 +10238,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         // revealing, and each falls back to its own endpoint if the combined
         // payload is unavailable or missing its part.
         const boot = await fetchBootstrap();
+        rememberRouteSeo(boot);
         await Promise.all([
             loadRates(boot && boot.rates).catch((e) => console.error('loadRates', e)),
             loadContent(boot && boot.content).catch((e) => console.error('loadContent', e)),
@@ -10231,21 +10250,13 @@ window.addEventListener('DOMContentLoaded', async () => {
         } catch (e) {
             console.error(e);
         }
-        try {
-            renderSeoText();
-        } catch (e) {
-            console.error(e);
-        }
+
         try {
             renderReviews();
         } catch (e) {
             console.error(e);
         }
-        try {
-            injectSeoSchema();
-        } catch (e) {
-            console.error(e);
-        } // live review stars / FAQs / phone into structured data
+
         try {
             updatePropPriceHeading();
         } catch (e) {
@@ -10270,7 +10281,7 @@ window.addEventListener('DOMContentLoaded', async () => {
         try {
             const everSignedIn = localStorage.getItem('chb-was-admin') || localStorage.getItem('chb-owner')
                 || localStorage.getItem(GUEST_SEEN_KEY);
-            if (!everSignedIn && !PREVIEW_MODE) hideLoadingOverlay();
+            if (!everSignedIn && !PREVIEW_MODE && !__cottageSsr) hideLoadingOverlay();
         } catch (e) {}
         // NOT HOISTED, and this is a measured decision rather than an oversight.
         // Issuing these two probes alongside fetchBootstrap() instead of after the
@@ -10337,6 +10348,15 @@ window.addEventListener('DOMContentLoaded', async () => {
         // Last-resort: never leave the visitor stuck on the loading crown.
         console.error('Bootstrap error:', e);
     } finally {
+        // Wire the server-rendered property's controls before replaying an early tap.
+        let openedCottage = false;
+        if (__cottageSsr && (!isAuthenticated || PREVIEW_MODE)) {
+            try {
+                openedCottage = maybeOpenCottageRoute();
+            } catch (e) {
+                console.error(e);
+            }
+        }
         // Everything is loaded (or safely failed) — always reveal the page.
         hideLoadingOverlay();
         // Count this initial landing (whatever view is active after boot).
@@ -10397,7 +10417,7 @@ window.addEventListener('DOMContentLoaded', async () => {
             console.error(e);
         } // ?review=… → My Bookings
         try {
-            maybeOpenCottageRoute();
+            if (!openedCottage) maybeOpenCottageRoute();
         } catch (e) {
             console.error(e);
         } // /cottages/<slug> → that cottage
@@ -10434,6 +10454,7 @@ let __revealed = false;
 // Resolve once the hero photo is decoded (capped), so it is never still
 // painting in while the entrance plays.
 function heroPhotoReady() {
+    if (!document.getElementById('view-main')?.classList.contains('active')) return Promise.resolve();
     return new Promise((resolve) => {
         const t = setTimeout(resolve, 900);
         const fin = () => {
@@ -10481,7 +10502,7 @@ function chbEarlyTakeOver() {
     if (m && m.removeAttribute) m.removeAttribute('data-chb-wait');
     if (!t || !t.isConnected) return;
     try {
-        trackView('view-main', '');
+        trackView(__cottageSsr ? 'view-21a' : 'view-main', __cottageSsr?.key || '');
         __chbLandCounted = true;
     } catch (e) {}
     try {
@@ -10811,14 +10832,9 @@ const termsSections = [
 const propertyContent = {
     '21a': {
         title: '21A Westgate Street',
-        desc: 'A premium townhouse experience seamlessly integrating heritage structure with liquid-smooth modern functionality. Designed for extensive family gatherings and grand coastal entertaining.',
-        amenities: [
-            'Fluid Open Architecture',
-            'Smeg Chef Kitchen',
-            'Private Walled Garden',
-            'Heritage Coastal Setting',
-        ],
-        images: ['21a-1.jpg', '21a-2.jpg', '21a-3.jpg'],
+        desc: 'A self-catering cottage in Blakeney on the North Norfolk coast.',
+        amenities: [],
+        images: [],
     },
     jollyboat: {
         title: 'Jollyboat',
@@ -10829,13 +10845,13 @@ const propertyContent = {
             'Quayside location',
             'Welcome hamper',
         ],
-        images: ['jollyboat-1.jpg', 'jollyboat-2.jpg', 'jollyboat-3.jpg'],
+        images: [],
     },
     pimpernel: {
         title: 'Pimpernel',
         desc: 'A contemporary retreat blending clean modern lines with coastal warmth. Light-filled and comfortable, ideal for small families and friends exploring North Norfolk.',
         amenities: ['Open-Plan Living', 'Designer Kitchen', 'Sun Terrace', 'Family Friendly'],
-        images: ['pimpernel-1.jpg', 'pimpernel-2.jpg', 'pimpernel-3.jpg'],
+        images: [],
     },
 };
 
@@ -11584,9 +11600,7 @@ async function loadRates(pre) {
         try {
             renderHomeCottages();
         } catch (e) {}
-        try {
-            injectStructuredData();
-        } catch (e) {}
+
         try {
             loadPublicAvailability();
         } catch (e) {}
@@ -14500,6 +14514,8 @@ function chbNavForget() {
 async function maybeRestoreView(entry) {
     if (typeof ACCT_PREVIEW !== 'undefined' && ACCT_PREVIEW) return false;
     if (typeof PREVIEW_MODE !== 'undefined' && PREVIEW_MODE) return false;
+    // An explicit public cottage URL wins over a remembered view.
+    if (entry === undefined && __cottageSsr) return false;
     // An EXPLICIT destination always wins over a remembered one.
     try {
         const usp = new URLSearchParams(window.location.search);
@@ -15107,9 +15123,9 @@ function closeAllReviews() {
 // Editable per-cottage subtitle (guests · bedrooms · beds · baths). Owners can
 // correct the counts in the live editor; these are the starting defaults.
 const propSubtitleDefault = {
-    '21a': 'Townhouse in Blakeney · Sleeps 6 · 3 bedrooms · 2 bathrooms',
+    '21a': 'Sleeps 2 · 1 bedroom',
     jollyboat: 'Cottage for two in Blakeney · Sleeps 2 · 1 bedroom · 1 bathroom',
-    pimpernel: 'Contemporary cottage in Blakeney · Sleeps 4 · 2 bedrooms · 1 bathroom',
+    pimpernel: 'Sleeps up to 3 · 2 bedrooms',
 };
 const IC_MEDAL =
     '<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="9" r="5"/><path d="M9 13.5L8 21l4-2 4 2-1-7.5"/></svg>';
@@ -15982,7 +15998,8 @@ function cottageCardHtml(k, idPrefix, withFav) {
     const sc = typeof siteContent === 'object' && siteContent ? siteContent : {};
     const ck = cardKeys(k);
     const slug = COTTAGE_SLUGS[k] || k;
-    const img = sc[ck.img] || 'card-' + k + '.jpg';
+    const images = sc['images-' + k];
+    const img = sc[ck.img] || (Array.isArray(images) && images[0]) || '';
     const title = sc[ck.title] || (propertyMeta[k] && propertyMeta[k].name) || k;
     const meta = sc[ck.meta] || cottageSleepsLabel(k);
     const fav = withFav
@@ -15990,7 +16007,7 @@ function cottageCardHtml(k, idPrefix, withFav) {
         : '';
     return `<a class="card glass-panel" data-prop="${k}" href="/cottages/${escapeHtml(slug)}" data-act="cottageLink" data-prop="${k}">
                     <div class="card-img-wrap">
-                        <div class="card-img" data-edit-img="${ck.img}" role="img" aria-label="Photo of ${escapeHtml(title)}" style="background-image: url('${escapeHtml(chbCssUrl(resizedUrl(img, 800)))}');"></div>
+                        <div class="card-img" data-edit-img="${ck.img}" role="img" aria-label="Photo of ${escapeHtml(title)}" ${img ? `style="background-image: url('${escapeHtml(chbCssUrl(resizedUrl(img, 800)))}');"` : ''}></div>
                         ${fav}
                     </div>
                     <div class="card-title" data-edit-text="${ck.title}">${escapeHtml(title)}</div>
@@ -16082,85 +16099,12 @@ function renderHomeCottages() {
     renderCottageGrid('home-cottages-grid', 'home-', false);
 }
 
-// Regenerate the page's JSON-LD structured data from the live cottage list so
-// search engines see exactly the cottages currently on the site (owner-added
-// ones included, removed ones dropped). The rich hand-written fields for the
-// original three are preserved by merging onto their existing nodes.
-function injectStructuredData() {
-    try {
-        const script = document.querySelector('script[type="application/ld+json"]');
-        if (!script) return;
-        const data = JSON.parse(script.textContent);
-        const graph = data['@graph'];
-        if (!Array.isArray(graph)) return;
-        const origin = SITE_ORIGIN;
-        const isCottageNode = (n) => /#cottage-/.test((n && n['@id']) || '');
-        const existing = {};
-        graph.forEach((n) => {
-            if (isCottageNode(n)) existing[n['@id']] = n;
-        });
-        const keys = liveCottageKeys();
-        if (!keys.length) return;
-        // Point the venue's containsPlace at the live cottages, and keep the
-        // advertised room count in step with how many cottages are actually live.
-        graph.forEach((n) => {
-            if (n && Array.isArray(n.containsPlace))
-                n.containsPlace = keys.map((k) => ({ '@id': origin + '/#cottage-' + k }));
-            if (n && n.numberOfRooms != null) n.numberOfRooms = keys.length;
-        });
-        // The live hero (uploaded) as an absolute URL — the static hero.jpg 404s
-        // on the live host, so never emit it in structured data.
-        const absUrl = (p) =>
-            p ? (/^https?:\/\//.test(p) ? p : origin + '/' + String(p).replace(/^\/+/, '')) : '';
-        const heroImg = (siteContent && typeof siteContent['hero-bg'] === 'string' && siteContent['hero-bg']) || '';
-        // Replace the per-cottage Accommodation nodes.
-        const base = graph.filter((n) => !isCottageNode(n));
-        keys.forEach((k) => {
-            const id = origin + '/#cottage-' + k;
-            const prev = existing[id] || {};
-            const meta = propertyMeta[k] || {};
-            const lim = occupancyLimits[k] || {};
-            // This cottage's first gallery photo, else the live hero — never hero.jpg.
-            const gal = (siteContent && Array.isArray(siteContent['images-' + k]) && siteContent['images-' + k]) || [];
-            const img = absUrl(gal.find((x) => typeof x === 'string' && x) || heroImg);
-            const node = Object.assign(
-                {
-                    '@type': ['Accommodation', 'VacationRental'],
-                    '@id': id,
-                    containedInPlace: { '@type': 'Place', name: 'Blakeney, Norfolk' },
-                },
-                prev,
-                {
-                    name: meta.name || k,
-                    url: origin + '/cottages/' + (COTTAGE_SLUGS[k] || k),
-                    occupancy: {
-                        '@type': 'QuantitativeValue',
-                        maxValue: lim.maxTotal || lim.maxAdults || 2,
-                    },
-                    // Standard changeover times (mirrors the enquiry-form defaults) —
-                    // richer VacationRental data for Google's rich results.
-                    checkinTime: '15:00',
-                    checkoutTime: '10:00',
-                },
-            );
-            if (img) node.image = img;
-            else delete node.image; // no real image → omit rather than emit a 404
-            delete node.petsAllowed; // no pets allowed — never advertise pet-friendly
-            base.push(node);
-        });
-        data['@graph'] = base;
-        script.textContent = JSON.stringify(data, null, 2);
-    } catch (e) {
-        /* leave the static JSON-LD in place if anything is off */
-    }
-}
-
 // The price heading at the top of the active property's booking box
 function updatePropPriceHeading() {
     const el = document.getElementById('prop-price-heading');
     if (!el) return;
     const r = propertyRates[activeFrontProperty] || defaultRates[activeFrontProperty];
-    el.innerText = `From ${gbp(r.coupleRate)} / night`;
+    if (r && Number.isFinite(r.coupleRate)) el.innerText = `From ${gbp(r.coupleRate)} / night`;
 }
 
 // 'YYYY-MM-DD' → 'DD/MM/YYYY' — the UK display format used EVERYWHERE a raw
@@ -18949,132 +18893,6 @@ function guestSummary(adults, children) {
     return parts.join(', ');
 }
 
-// Live price on the front-end enquiry form (property 21a)
-// ===================================================================
-//  PER-PROPERTY FRONT-END PAGE
-// ===================================================================
-// Rebuild the hidden SEO block from live cottage content so it always
-// matches what's actually on the site (titles, descriptions, amenities),
-// including the owner's own wording. Keeps location keywords for search value.
-function renderSeoText() {
-    const wrap = document.getElementById('seo-cottages');
-    if (!wrap) return;
-    const esc = (s) =>
-        String(s || '')
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;');
-    // The owner's saved wording (the same content the page shows), else the default.
-    const val = (key, fallback) => {
-        const s = siteContent && siteContent[key];
-        return s ? decodeEntities(String(s)) : fallback;
-    };
-    // Every live cottage (owner-added included), not just the original three.
-    const order =
-        typeof liveCottageKeys === 'function' && liveCottageKeys().length
-            ? liveCottageKeys()
-            : ['21a', 'jollyboat', 'pimpernel'];
-    const html = order
-        .map((k) => {
-            const c = propertyContent[k] || {};
-            const meta = propertyMeta[k] || {};
-            const title = esc(val(k + '-title', c.title || meta.name || ''));
-            if (!title) return '';
-            const desc = esc(val(k + '-desc', c.desc || ''));
-            const ams =
-                Array.isArray(c.amenities) && c.amenities.length
-                    ? ` Features include ${c.amenities.map(esc).join(', ')}.`
-                    : '';
-            return (
-                `<section><h2>${title} — holiday cottage in Blakeney, Norfolk</h2>` +
-                `<p>${desc}${ams} Self-catering holiday cottage in Blakeney, North Norfolk.</p></section>`
-            );
-        })
-        .join('');
-    if (html.trim()) wrap.innerHTML = html;
-}
-
-// Inject live structured data (guest review stars, contact number, FAQs) so
-// Google's rich results reflect real, current content. These nodes share
-// @ids with the static graph in <head>, so Google merges them — e.g. the
-// aggregateRating + reviews attach to the #business LodgingBusiness node.
-function injectSeoSchema() {
-    try {
-        const BASE = 'https://cottageholidaysblakeney.co.uk/';
-        const graph = [];
-        const clamp = (s) => Math.max(1, Math.min(5, parseInt(s) || 5));
-
-        const biz = { '@type': 'LodgingBusiness', '@id': BASE + '#business' };
-        const cp = (typeof siteContent !== 'undefined' && siteContent['contact-phone']) || {};
-        if (cp.dial) biz.telephone = cp.dial;
-
-        const reviews = Array.isArray(publicGuestReviews)
-            ? publicGuestReviews.filter((r) => r && (r.text || '').trim())
-            : [];
-        if (reviews.length) {
-            // A visitor holds only the reviews on screen: the figures are the server's
-            // (every guest review with words, as below), the reviews listed its first 12.
-            const ld = __revSum && Array.isArray(__revSum.ld) && __revSum.ld[0] > 0 ? __revSum.ld : null;
-            const ratings = reviews.map((r) => clamp(r.stars));
-            const avg = ld ? ld[1] / ld[0] : ratings.reduce((s, n) => s + n, 0) / ratings.length;
-            biz.aggregateRating = {
-                '@type': 'AggregateRating',
-                ratingValue: avg.toFixed(1),
-                reviewCount: String(ld ? ld[0] : reviews.length),
-                bestRating: '5',
-                worstRating: '1',
-            };
-            biz.review = reviews.slice(0, 12).map((r) => ({
-                '@type': 'Review',
-                author: { '@type': 'Person', name: r.name || 'A guest' },
-                reviewRating: {
-                    '@type': 'Rating',
-                    ratingValue: String(clamp(r.stars)),
-                    bestRating: '5',
-                    worstRating: '1',
-                },
-                reviewBody: r.text || '',
-            }));
-        }
-        if (biz.telephone || biz.aggregateRating) graph.push(biz);
-
-        const seen = {};
-        const faqEntities = [];
-        const faqKeys =
-            typeof liveCottageKeys === 'function' && liveCottageKeys().length
-                ? liveCottageKeys()
-                : ['21a', 'jollyboat', 'pimpernel'];
-        faqKeys.forEach((k) => {
-            const list = Array.isArray(siteContent['faqs-' + k]) ? siteContent['faqs-' + k] : [];
-            list.forEach((f) => {
-                const q = ((f && f.q) || '').trim(),
-                    a = ((f && f.a) || '').trim();
-                if (!q || !a || seen[q.toLowerCase()]) return;
-                seen[q.toLowerCase()] = 1;
-                faqEntities.push({
-                    '@type': 'Question',
-                    name: q,
-                    acceptedAnswer: { '@type': 'Answer', text: a },
-                });
-            });
-        });
-        if (faqEntities.length)
-            graph.push({ '@type': 'FAQPage', '@id': BASE + '#faq', mainEntity: faqEntities });
-
-        if (!graph.length) return;
-        let el = document.getElementById('seo-dynamic');
-        if (!el) {
-            el = document.createElement('script');
-            el.type = 'application/ld+json';
-            el.id = 'seo-dynamic';
-            document.head.appendChild(el);
-        }
-        el.textContent = JSON.stringify({ '@context': 'https://schema.org', '@graph': graph });
-    } catch (e) {
-        /* SEO enrichment must never break the page */
-    }
-}
-
 // ---- Clean per-cottage URLs (/cottages/<slug>) for shareable, indexable links ----
 const COTTAGE_SLUGS = { '21a': '21a-westgate', jollyboat: 'jollyboat', pimpernel: 'pimpernel' };
 const SLUG_TO_KEY = { '21a-westgate': '21a', jollyboat: 'jollyboat', pimpernel: 'pimpernel' };
@@ -19096,82 +18914,79 @@ const __chbLandedRouted = /\/cottages\//.test(location.pathname || '') || /^\/ex
 const DEFAULT_DOC_TITLE = __chbLandedRouted ? CHB_HOME_SEO.title : document.title;
 let __suppressRouteSync = false; // set while reacting to back/forward so we don't re-push
 
-// Update <title> + canonical + og:url so each cottage URL has its own SEO snippet.
+const __seoGraph = document.getElementById('seo-graph');
+const __homeSeo = {
+    ...CHB_HOME_SEO,
+    image: __chbLandedRouted ? '' : document.querySelector('meta[property="og:image"]')?.getAttribute('content'),
+    schema: __chbLandedRouted ? '' : __seoGraph?.textContent,
+};
+let __seoCatalog = {};
+
+const __cottageSsr = (() => {
+    try {
+        const data = JSON.parse(document.getElementById('cottage-ssr-data')?.textContent || 'null');
+        return data && /^[a-z0-9_]+$/i.test(data.key) && /^[a-z0-9-]+$/i.test(data.slug) ? data : null;
+    } catch (e) {
+        return null;
+    }
+})();
+
+// Keep the published first paint usable when a crawler, or a slow connection,
+// cannot fetch the APIs that enhance it.
+function seedCottagePage() {
+    const page = __cottageSsr;
+    if (!page) return;
+    const key = page.key;
+    activeFrontProperty = key;
+    propertyMeta[key] = { ...propertyMeta[key], name: page.name, slug: page.slug };
+    COTTAGE_SLUGS[key] = page.slug;
+    SLUG_TO_KEY[page.slug] = key;
+    propertyContent[key] = {
+        ...propertyContent[key], title: page.name, desc: page.description,
+        images: page.images, amenities: page.amenities,
+    };
+    propSubtitleDefault[key] = page.subtitle;
+    if (page.access) siteContent['access-' + key] = page.access;
+    if (page.location) siteContent[key + '-location'] = page.location;
+}
+
+function rememberRouteSeo(boot) {
+    if (boot && boot.seo) __seoCatalog = boot.seo;
+}
+
+// The same PHP builder supplies both the first response and in-app transitions.
+// On a direct load retain the source HTML's head even if the API is blocked.
 function updateRouteSeo(propKey) {
-    const canonical = document.querySelector('link[rel="canonical"]');
-    const ogUrl = document.querySelector('meta[property="og:url"]');
-    const ogTitle = document.querySelector('meta[property="og:title"]');
-    const ogDesc = document.querySelector('meta[property="og:description"]');
-    const ogImage = document.querySelector('meta[property="og:image"]');
-    const metaDesc = document.querySelector('meta[name="description"]');
-    // twitter:* ride along with og:* — cottage.php injects them server-side, so
-    // leaving them untouched made the head self-contradictory after in-app nav.
-    const twTitle = document.querySelector('meta[name="twitter:title"]');
-    const twDesc = document.querySelector('meta[name="twitter:description"]');
-    const twImage = document.querySelector('meta[name="twitter:image"]');
-    // Remember the homepage defaults the first time, so we can restore them on
-    // the way out. On an SSR cottage/experiences landing the live DOM carries
-    // THAT page's copy, so the text fields come from the pinned CHB_HOME_SEO;
-    // og:image stays live-captured (home.php's uploaded hero) unless the SSR
-    // route replaced it, in which case there's nothing homepage-true to keep.
-    if (!window.__seoDefaults) {
-        window.__seoDefaults = __chbLandedRouted
-            ? {
-                title: CHB_HOME_SEO.title,
-                desc: CHB_HOME_SEO.desc,
-                ogTitle: CHB_HOME_SEO.ogTitle,
-                ogDesc: CHB_HOME_SEO.ogDesc,
-                ogImage: '', // SSR page's image — never restore it onto the homepage
-            }
-            : {
-                title: DEFAULT_DOC_TITLE,
-                desc: metaDesc ? metaDesc.getAttribute('content') : '',
-                ogTitle: ogTitle ? ogTitle.getAttribute('content') : '',
-                ogDesc: ogDesc ? ogDesc.getAttribute('content') : '',
-                ogImage: ogImage ? ogImage.getAttribute('content') : '',
-            };
+    if (propKey && __cottageSsr?.key === propKey && location.pathname === '/cottages/' + __cottageSsr.slug) {
+        if (__suppressRouteSync && document.querySelector('link[rel="canonical"]')?.getAttribute('href') === __cottageSsr.seo?.url)
+            return;
     }
-    const D = window.__seoDefaults;
-    if (!propKey) {
-        document.title = DEFAULT_DOC_TITLE;
-        if (canonical) canonical.setAttribute('href', SITE_ORIGIN + '/');
-        if (ogUrl) ogUrl.setAttribute('content', SITE_ORIGIN + '/');
-        if (ogTitle) ogTitle.setAttribute('content', D.ogTitle);
-        if (metaDesc) metaDesc.setAttribute('content', D.desc);
-        if (ogDesc) ogDesc.setAttribute('content', D.ogDesc);
-        if (ogImage && D.ogImage) ogImage.setAttribute('content', D.ogImage);
-        if (twTitle) twTitle.setAttribute('content', D.ogTitle);
-        if (twDesc) twDesc.setAttribute('content', D.ogDesc);
-        if (twImage && D.ogImage) twImage.setAttribute('content', D.ogImage);
-        return;
-    }
-    const meta = propertyMeta[propKey] || {};
-    const content = propertyContent[propKey] || {};
-    const url = SITE_ORIGIN + '/cottages/' + COTTAGE_SLUGS[propKey];
-    const title =
-        (meta.name || 'Cottage') +
-        ' — Holiday Cottage in Blakeney, Norfolk | Cottage Holidays Blakeney';
-    // Description: this cottage's own text (trimmed for a snippet), else a sensible default.
-    let desc = (content.desc || '').replace(/\s+/g, ' ').trim();
-    if (desc.length > 160) desc = desc.slice(0, 157).trim() + '…';
-    if (!desc)
-        desc = (meta.name || 'A self-catering holiday cottage') + ' in Blakeney, North Norfolk.';
-    // Social image: this cottage's first photo, made absolute. With no gallery
-    // photo, LEAVE the server-injected og:image alone — the old 'card-<key>.jpg'
-    // fallback doesn't exist on the live host (same class as hero.jpg) and
-    // would replace a valid preview with a 404.
-    let img = (Array.isArray(content.images) && content.images[0]) || '';
-    if (img && !/^https?:\/\//i.test(img)) img = SITE_ORIGIN + '/' + img.replace(/^\//, '');
+    const seo = propKey && (Object.prototype.hasOwnProperty.call(__seoCatalog, propKey) ? __seoCatalog[propKey] : null);
+    const saved = propKey && __cottageSsr?.key === propKey ? __cottageSsr.seo : null;
+    const data = saved || seo;
+    const content = propKey && propertyContent[propKey];
+    const name = data?.name || (content && (siteContent[propKey + '-title'] || content.title));
+    const url = propKey ? (data?.url || SITE_ORIGIN + '/cottages/' + COTTAGE_SLUGS[propKey]) : SITE_ORIGIN + '/';
+    const title = propKey ? (data?.title || decodeEntities(name || 'Holiday cottage') + ' | Blakeney holiday cottage') : __homeSeo.title;
+    const desc = propKey
+        ? (data?.description || decodeEntities(name || 'Self-catering cottage') + ' in Blakeney, North Norfolk. Book directly with the owner.')
+        : __homeSeo.desc;
+    const image = propKey ? data?.image : (__homeSeo.image || (siteContent['hero-bg'] && SITE_ORIGIN + '/' + siteContent['hero-bg'].replace(/^\/+/, '')));
+    const preview = image || SITE_ORIGIN + '/logo.png';
+    const write = (selector, attr, value) => document.querySelector(selector)?.setAttribute(attr, value);
     document.title = title;
-    if (canonical) canonical.setAttribute('href', url);
-    if (ogUrl) ogUrl.setAttribute('content', url);
-    if (ogTitle) ogTitle.setAttribute('content', title);
-    if (metaDesc) metaDesc.setAttribute('content', desc);
-    if (ogDesc) ogDesc.setAttribute('content', desc);
-    if (ogImage && img) ogImage.setAttribute('content', img);
-    if (twTitle) twTitle.setAttribute('content', title);
-    if (twDesc) twDesc.setAttribute('content', desc);
-    if (twImage && img) twImage.setAttribute('content', img);
+    write('link[rel="canonical"]', 'href', url);
+    write('meta[property="og:url"]', 'content', url);
+    write('meta[name="description"]', 'content', desc);
+    for (const prefix of ['meta[property="og:', 'meta[name="twitter:']) {
+        write(prefix + 'title"]', 'content', propKey ? title : __homeSeo.ogTitle);
+        write(prefix + 'description"]', 'content', propKey ? desc : __homeSeo.ogDesc);
+        write(prefix + 'image"]', 'content', preview);
+        write(prefix + 'image:alt"]', 'content', propKey ? decodeEntities(name || 'Holiday cottage') : 'Holiday cottages in Blakeney, North Norfolk');
+    }
+    if (__seoGraph) __seoGraph.textContent = data?.schema
+        ? JSON.stringify(data.schema)
+        : (!propKey && __homeSeo.schema) || '{"@context":"https://schema.org","@graph":[]}';
 }
 // Reflect the open cottage in the address bar (push, or replace if already there).
 function syncCottageUrl(propKey) {
@@ -19212,7 +19027,7 @@ function clearCottageUrl() {
 }
 // On first load (or back/forward), open the cottage named in the URL, if any.
 function maybeOpenCottageRoute() {
-    const m = (location.pathname || '').match(/\/cottages\/([^\/?#]+)/);
+    const m = (location.pathname || '').match(/^\/cottages\/([a-z0-9-]+)\/?$/i);
     if (!m) return false;
     const slug = (m[1] || '').toLowerCase();
     const key = Object.prototype.hasOwnProperty.call(SLUG_TO_KEY, slug) ? SLUG_TO_KEY[slug] : undefined; // never a prototype name ('/cottages/constructor')
@@ -19391,6 +19206,7 @@ window.addEventListener('popstate', (ev) => {
 // cmd/ctrl-click opens a new tab) but navigate in-app on a plain click.
 function cottageLink(e, key) {
     if (e && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button)) return true;
+    if (e && !__contentLoaded) return true; // the direct route has the published listing
     if (e) e.preventDefault();
     openProperty(key);
     return false;
@@ -19443,7 +19259,6 @@ function openProperty(propKey) {
     loadAvailability(propKey); // prefetch booked dates for the date picker
     availCalMonth = new Date(chbNow().getFullYear(), chbNow().getMonth(), 1);
     renderAvailCal();
-    renderSeoText();
     try {
         renderStayedBefore(); // "you've stayed here before" for a returning guest
     } catch (e) {}
@@ -22539,7 +22354,7 @@ const CHB_SK_CARD = '<div class="card glass-panel sk-card"><div class="skeleton 
 // the file short, the footer keeps showing "—" instead of this number.
 // Bump the value whenever a new version is shipped.
 (function () {
-    const BUILD = 'stagingout';
+    const BUILD = 'chbseo261128';
     /** @type {any} */ (window).__BUILD = BUILD; // exposed so the version watcher can detect new releases
     const el = document.getElementById('build-stamp');
     if (el) el.textContent = BUILD;

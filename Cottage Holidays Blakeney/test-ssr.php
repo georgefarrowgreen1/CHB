@@ -16,6 +16,7 @@
 require_once __DIR__ . '/ssr-lib.php';
 require_once __DIR__ . '/reviews-lib.php';
 require_once __DIR__ . '/hero-shell.php';
+require_once __DIR__ . '/cottage-ssr.php';
 require_once __DIR__ . '/db.php'; // the content-key classifiers (§5), before any output: it sets headers
 
 $pass = 0;
@@ -109,7 +110,7 @@ ssc('…and shown from three reviews at 4.8 or more, as renderCardRatings shows 
 ssc('the owner\'s title and meta win; the name and the limits fill in (a saved limit winning)', strpos($home, 'data-edit-text="card1-title">Westgate House</div>') !== false && strpos($home, 'data-edit-text="card-title-boathouse">The Boathouse</div>') !== false && strpos($home, 'data-edit-text="card-meta-boathouse">Sleeps 5</div>') !== false);
 ssc('an upload goes through img.php at the card\'s size, marked as already shown', strpos($home, 'class="card-img img-fade img-in" data-edit-img="card1-img" role="img" aria-label="Photo of Westgate House" style="background-image: url(\'/img.php?src=uploads%2Fcard-21a.jpg&amp;w=900\');"') !== false);
 ssc('a link\'s quote and brackets cannot end its url()', strpos($home, "url('https://example.com/a%27b%28c%29.jpg')") !== false);
-ssc('a cottage with no photo set keeps the page\'s own name for one', strpos($home, "url('card-boathouse.jpg')") !== false);
+ssc('a cottage with no photo does not request an invented filename', strpos($home, 'card-boathouse.jpg') === false);
 ssc('the footer lists the live cottages', strpos($foot, '<a href="/cottages/the-boathouse" data-act="cottageLink" data-prop="boathouse">The Boathouse</a>') !== false && strpos($foot, 'secret') === false && strpos($foot, 'oldone') === false);
 ssc('the cottage count is the live list', strpos($out, '<span class="heritage-num" id="heritage-count">3</span>') !== false);
 ssc('the guest rating, from three reviews up, rounded as updateHeritageStats rounds it', strpos($out, '<div class="heritage-item" id="heritage-rating-item">') !== false && strpos($out, '<span class="heritage-num" id="heritage-rating">★ 4.3</span>') !== false);
@@ -122,7 +123,8 @@ ssc('no live list: the static cards stay and the page is not marked (the cover h
 $cutOut = ssr_home(str_replace('<!--/ssr:home-cards-->', '', $shell), ['content' => $content, 'props' => $props, 'reviews' => $reviews, 'base' => '/']);
 ssc('an anchor gone: that piece is skipped and the page is whole', substr_count($cutOut, '</main>') === substr_count($shell, '</main>') && strpos($cutOut, '<!--ssr:home-cards-->') !== false);
 ssc('…and not marked: a static card is a placeholder, so the cover stays', !ssr_marked($cutOut));
-$noWords = ssr_home(str_replace('<h1 data-edit-text="hero-title">Three cottages', '<h1 data-edit-text="hero-title"><b>x</b>Three cottages', $shell), ['content' => [], 'props' => $props, 'reviews' => $reviews, 'base' => '/']);
+$brokenHero = preg_replace('#(<h1\b[^>]*data-edit-text="hero-title"[^>]*>)#', '$1<b>x</b>', $shell, 1);
+$noWords = ssr_home($brokenHero, ['content' => [], 'props' => $props, 'reviews' => $reviews, 'base' => '/']);
 ssc('a headline the renderer cannot put in its spans: not marked (the script would wrap it and it would rise again)', !ssr_marked($noWords));
 ssc('every marker the renderer writes between is in index.html, once each', substr_count($shell, '<!--ssr:home-cards-->') === 1 && substr_count($shell, '<!--/ssr:home-cards-->') === 1 && substr_count($shell, '<!--ssr:cards-->') === 1 && substr_count($shell, '<!--/ssr:cards-->') === 1 && substr_count($shell, '<!--ssr:footer-cottages-->') === 1 && substr_count($shell, '<!--/ssr:footer-cottages-->') === 1);
 
@@ -137,7 +139,7 @@ ssc('the element carries no photo of its own (the rule places it; the scene stay
 $plain = inject_live_hero($shell, 'images/hero.jpg', 'https://x.test');
 ssc('a photo that is not an upload is used as it is, as resizedUrl leaves it', strpos($plain, "#hero .hero-bg{background-image:url('images/hero.jpg')}") !== false && strpos($plain, 'img.php?src=images') === false);
 $route = inject_live_hero($shell, 'uploads/hero-abc.jpg', 'https://x.test', false);
-ssc('a route that does not paint the hero first gets the rule and no preload', strpos($route, '<style id="hero-photo">') !== false && strpos($route, 'rel="preload" as="image" href="img.php') === false);
+ssc('a non-home route only gets the photo rule for an active homepage, never a preload', strpos($route, '<style id="hero-photo">#view-main.active #hero .hero-bg') !== false && strpos($route, 'rel="preload" as="image" href="img.php') === false);
 
 echo "\n== 5. only public words reach the page ==\n";
 preg_match_all('#data-edit-(?:text|img)="([a-z0-9_-]+)"#', $shell, $km);
@@ -154,6 +156,72 @@ foreach (['21a', 'jollyboat', 'boathouse'] as $k) {
     }
 }
 ssc('…and so are the card, limit and review keys it adds', !$card && !is_internal_content_key('reviews') && !is_private_content_key('reviews'), implode(', ', $card));
+
+echo "\n== 6. a cottage visible before the guest app boots ==\n";
+$cottageContent = [
+    'jollyboat-title' => 'Jollyboat &amp; Norfolk',
+    'jollyboat-desc' => 'A cosy cottage </script> &amp; a snug room.',
+    'access-jollyboat' => 'Two steps at the entrance.',
+    'amenities-jollyboat' => ['Kitchen &amp; dining', '<b>Wi-Fi</b>', ['not text'], ''],
+    'welcome-jollyboat' => 'details for paying guests only',
+];
+$gallery = cottage_public_images([
+    '/uploads/jollyboat.jpg', 'uploads/jollyboat.jpg',
+    'uploads/private/arrival.jpg', 'uploads/pending/arrival.jpg',
+    'uploads/chat-sample.jpg', 'uploads/../photo.jpg', 'javascript:alert(1)',
+    '//not-local.test/photo.jpg', 'https://example.test/gallery.jpg',
+]);
+$public = cottage_public_data($props[1], $cottageContent, $gallery, ['title' => 'Jollyboat cottage']);
+$cottage = cottage_ssr_body(inject_live_hero($shell, '', 'https://x.test', false), $public);
+ssc('one active view: the cottage, with no homepage preload', strpos($cottage, '<html lang="en-GB" data-ssr="cottage">') !== false
+    && strpos($cottage, '<main id="view-21a" class="page-view container active">') !== false
+    && strpos($cottage, '<main id="view-main" class="page-view active">') === false
+    && strpos($cottage, 'href="hero.jpg" fetchpriority="high"') === false);
+ssc('visible name, description, amenities and access are plain text', strpos($cottage, 'id="prop-title">Jollyboat &amp; Norfolk</h1>') !== false
+    && strpos($cottage, 'A cosy cottage &lt;/script&gt; &amp; a snug room.') !== false
+    && strpos($between($cottage, 'cottage-amenities'), 'Kitchen &amp; dining') !== false
+    && strpos($between($cottage, 'cottage-amenities'), '&lt;b&gt;Wi-Fi&lt;/b&gt;') !== false
+    && strpos($cottage, 'Two steps at the entrance.') !== false
+    && strpos($cottage, 'details for paying guests only') === false);
+$lead = $between($cottage, 'cottage-photo');
+ssc('the lead photo is a real responsive image', strpos($lead, '<img src="/img.php?src=uploads%2Fjollyboat.jpg&amp;w=900"') !== false
+    && strpos($lead, 'w=320 320w') !== false && strpos($lead, 'w=1600 1600w') !== false
+    && strpos($lead, 'alt="Photo of Jollyboat &amp; Norfolk" fetchpriority="high"') !== false);
+ssc('the gallery allows public URLs only and keeps order', $gallery === ['uploads/jollyboat.jpg', 'https://example.test/gallery.jpg']);
+preg_match('#<script type="application/json" id="cottage-ssr-data">(.*?)</script>#s', $cottage, $payload);
+ssc('the guest app can read the same data even if the content API fails', isset($payload[1]) && json_decode($payload[1], true) === $public);
+$cottageKeys = cottage_public_content_keys('jollyboat');
+ssc('this route reads only public content keys', !array_filter($cottageKeys, fn($k) => is_private_content_key($k) || is_internal_content_key($k)));
+ssc('direct paths and intentional aliases are matched as whole paths', cottage_route_slug('/cottages/Jollyboat/') === 'jollyboat'
+    && cottage_route_slug('/cottages/21a') === '21a'
+    && cottage_route_slug('/cottages/jollyboat/extra') === null
+    && cottage_route_slug('/cottages/') === null);
+ssc('no gallery does not advertise a placeholder URL', cottage_ssr_photo('', 'No photo') === '');
+
+echo "\n== 7. listing metadata uses the published record ==\n";
+require_once __DIR__ . '/seo-lib.php';
+$seoContent = $cottageContent + [
+    'jollyboat-seo-description' => 'A cottage for two near Blakeney Quay.',
+    'images-jollyboat' => $gallery,
+    'images-21a' => ['uploads/westgate.jpg'],
+    'occupancy-jollyboat' => ['maxAdults' => 2, 'maxChildren' => 0, 'maxTotal' => 2],
+];
+$seo = seo_catalog($props, $seoContent);
+$same = seo_property($props[1], $seoContent, $gallery);
+$graph = $same['schema']['@graph'];
+ssc('the app and first response share the same description, URL and graph', $seo['jollyboat'] === $same
+    && $same['description'] === 'A cottage for two near Blakeney Quay.'
+    && $same['url'] === SEO_ORIGIN . '/cottages/jollyboat');
+ssc('private or archived cottages never enter the navigation catalogue', array_keys($seo) === ['21a', 'jollyboat', 'boathouse']);
+ssc('each rental has its own photos and the published occupancy', $graph[1]['image'][0] === SEO_ORIGIN . '/uploads/jollyboat.jpg'
+    && $seo['21a']['image'] === SEO_ORIGIN . '/uploads/westgate.jpg'
+    && $graph[1]['containsPlace']['occupancy']['value'] === 2);
+$head = seo_head($shell, $same);
+preg_match('#<script type="application/ld\+json" id="seo-graph">(.*?)</script>#s', $head, $ld);
+ssc('the document contains one rental and a breadcrumb through the comparison page', isset($ld[1])
+    && json_decode($ld[1], true) === $same['schema']
+    && $graph[2]['itemListElement'][1]['item'] === SEO_ORIGIN . '/cottages'
+    && !str_contains($ld[1], '</script>'));
 
 echo "\n== Summary ==\n";
 if ($fail) {

@@ -24,10 +24,11 @@
 function inject_live_hero($out, $hero, $origin, $preload = true)
 {
     $hero = trim((string) $hero);
+    $preloadTag = '<link rel="preload" as="image" href="hero.jpg" fetchpriority="high">';
     // Defence in depth: only ever inject a safe site-relative image path
     // (these are server-generated upload names).
     if ($hero === '' || !preg_match('#^[a-z0-9/_.\-]+\.(jpe?g|png|webp)$#i', $hero)) {
-        return $out;
+        return $preload ? $out : str_replace($preloadTag, '', $out);
     }
     $heroAbs = $origin . '/' . ltrim($hero, '/');
     // Both injection points now go through img.php with a rawurlencode'd src, so
@@ -66,13 +67,15 @@ function inject_live_hero($out, $hero, $origin, $preload = true)
     }
     $rule = '<style id="hero-photo">';
     $links = '';
+    // An inactive view should not even match the photo rule. This also keeps
+    // early style resolution from downloading it while app.css is in flight.
+    $heroSelector = $preload ? '#hero .hero-bg' : '#view-main.active #hero .hero-bg';
     foreach ($sizes as [$url, $media]) {
-        $decl = '#hero .hero-bg{background-image:url(\'' . $url . '\')}';
+        $decl = $heroSelector . '{background-image:url(\'' . $url . '\')}';
         $rule .= $media === '(min-width: 900px)' ? '@media (min-width:900px){' . $decl . '}' : $decl;
         $links .= '<link rel="preload" as="image" href="' . htmlspecialchars($url, ENT_QUOTES) . '" fetchpriority="high"' . ($media !== '' ? ' media="' . $media . '"' : '') . '>';
     }
     $rule .= '</style>';
-    $preloadTag = '<link rel="preload" as="image" href="hero.jpg" fetchpriority="high">';
     if ($preload) {
         $out = str_replace(
             $preloadTag,

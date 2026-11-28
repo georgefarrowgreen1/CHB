@@ -82,6 +82,7 @@ function home_ssr_data(PDO $pdo, string $shell): array
             $keys[$ck] = true;
         }
         $keys['occupancy-' . $k] = true;
+        $keys['images-' . $k] = true;
     }
     $keys['reviews'] = true;
     $names = array_keys($keys);

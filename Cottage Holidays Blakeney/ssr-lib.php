@@ -157,7 +157,9 @@ function ssr_card_html(array $p, string $prefix, bool $withFav, array $content, 
     $ck = ssr_card_keys($k);
     $slug = strtolower((string) (($p['slug'] ?? '') !== '' ? $p['slug'] : $k));
     $name = (string) (($p['name'] ?? '') !== '' ? $p['name'] : $k);
-    $img = ssr_str($content, $ck['img']) !== '' ? ssr_str($content, $ck['img']) : "card-$k.jpg";
+    $images = $content['images-' . $k] ?? [];
+    $first = is_array($images) && is_string($images[0] ?? null) ? $images[0] : '';
+    $img = ssr_str($content, $ck['img']) ?: $first;
     $title = ssr_str($content, $ck['title']) !== '' ? ssr_text(ssr_str($content, $ck['title'])) : $name;
     $meta = ssr_str($content, $ck['meta']) !== '' ? ssr_text(ssr_str($content, $ck['meta'])) : ssr_sleeps($p, $content);
     $fig = $props[$k] ?? [0, 0];
@@ -169,10 +171,11 @@ function ssr_card_html(array $p, string $prefix, bool $withFav, array $content, 
         $fav = '<span class="cott-fav" id="cott-fav-' . ssr_esc($k) . '"' . ($show ? '' : ' hidden') . '><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21s-7-4.6-9.3-9C1.4 9 2.7 5.5 6 5.5c2 0 3.2 1.2 4 2.5.8-1.3 2-2.5 4-2.5 3.3 0 4.6 3.5 3.3 6.5C19 16.4 12 21 12 21z"/></svg> Guest favourite</span>';
     }
     $url = ssr_css_url(ssr_resized($img, 800, $base));
+    $photoStyle = $url === '' ? '' : ' style="background-image: url(\'' . ssr_esc($url) . '\');"';
     $ek = ssr_esc($k);
     return '<a class="card glass-panel" data-prop="' . $ek . '" href="/cottages/' . ssr_esc($slug) . '" data-act="cottageLink">'
         . '<div class="card-img-wrap">'
-        . '<div class="card-img img-fade img-in" data-edit-img="' . ssr_esc($ck['img']) . '" role="img" aria-label="Photo of ' . ssr_esc($title) . '" style="background-image: url(\'' . ssr_esc($url) . '\');"></div>'
+        . '<div class="card-img img-fade img-in" data-edit-img="' . ssr_esc($ck['img']) . '" role="img" aria-label="Photo of ' . ssr_esc($title) . '"' . $photoStyle . '></div>'
         . $fav
         . '</div>'
         . '<div class="card-title" data-edit-text="' . ssr_esc($ck['title']) . '">' . ssr_esc($title) . '</div>'

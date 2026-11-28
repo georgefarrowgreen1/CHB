@@ -5368,6 +5368,25 @@ it_check('§76 a visitor\'s availability read and the clash check can use (prop_
 it_check('§76 the owner\'s enquiry list can use (declined_at, created_at)', strpos($ex76('SELECT * FROM enquiries WHERE declined_at IS NULL ORDER BY created_at ASC', []), 'idx_enq_declined') !== false, '');
 $r = http($admin, 'GET', '/track.php?action=summary&days=30');
 it_check('§76 Analytics no longer works out a figure nothing reads', $r['code'] === 200 && is_array($r['json'] ?? null) && !array_key_exists('visitorMix', $r['json']) && array_key_exists('uniqueVisitors', $r['json']), substr($r['raw'], 0, 200));
+$before76 = $r['json']['organicEnquiries'] ?? null;
+$path76 = '/it76-search-enquiry';
+foreach ([
+    ['event' => 'enquiry_submit', 'organic_ref' => 'www.google.co.uk'],
+    ['event' => 'enquiry_submit', 'organic_ref' => 'bing.com', 'source' => 'paid-search'],
+    ['event' => 'enquiry_submit', 'organic_ref' => 'google.co.uk.example.org'],
+    ['event' => 'enquiry_submit', 'ref' => 'https://www.google.com'],
+    ['event' => 'enquiry_open', 'organic_ref' => 'search.brave.com'],
+] as $visit76) {
+    http($noJar, 'POST', '/track.php', $visit76 + ['path' => $path76]);
+}
+$organic76 = $rootDb->prepare('SELECT referrer_host FROM pageviews WHERE path = ? ORDER BY id');
+$organic76->execute([$path76]);
+$refs76 = $organic76->fetchAll(PDO::FETCH_COLUMN);
+$summary76 = http($admin, 'GET', '/track.php?action=summary&days=30');
+it_check('§76 only the enquiry sent from an identified untagged search visit is attributed to search',
+    $refs76 === ['google.co.uk', null, null, null, null] && is_int($before76)
+    && ($summary76['json']['organicEnquiries'] ?? null) === $before76 + 1, json_encode([$refs76, $summary76['json']['organicEnquiries'] ?? null]));
+$rootDb->prepare('DELETE FROM pageviews WHERE path = ?')->execute([$path76]);
 $rootDb->exec('DELETE FROM payments WHERE booking_id IN (' . implode(',', $ids76) . ')');
 $rootDb->exec('DELETE FROM bookings WHERE id IN (' . implode(',', array_merge($ids76, [$regClosed76, $regOpen76])) . ')');
 $rootDb->exec("DELETE FROM content WHERE item_key IN ('mailbox-poll', 'guest-ping-7676', 'guest-ping-7677')");

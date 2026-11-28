@@ -28576,6 +28576,7 @@ function exportAnalyticsCsv() {
         ['Views this week', d.weekViews || 0],
         ['Unique this week', d.weekUnique || 0],
         ['Enquiries sent from the site', (d.events || {}).enquiry_submit || 0],
+        ['Enquiries attributed to search', d.organicEnquiries ?? ''],
         ['Booked through the site', d.siteBookings || 0],
         ['All bookings made (incl. added by hand)', d.bookings || 0],
         ['Searches', (d.searchDemand || {}).total || 0],
@@ -28793,9 +28794,13 @@ async function loadAnalytics(days = 30) {
     const srcs = Array.isArray(d.sources) ? d.sources : [];
     const chTot = ch.reduce((a, b) => a + b.count, 0);
     const fromSum = ch.length ? (ch[0].channel === 'Direct' ? 'Mostly straight to the site' : 'Mostly ' + ch[0].channel.toLowerCase()) + ' · ' + anaPct(ch[0].count, chTot) + '%' : '';
+    const organicEnquiries = Number.isInteger(d.organicEnquiries)
+        ? sub('Enquiries attributed to search') + '<p class="ana-line"><strong>' + e(String(d.organicEnquiries)) + '</strong> from identifiable, untagged search visits in the same tab.</p>'
+        : '';
     const fromBody =
         (ch.length ? bars(ch.map((c) => ({ label: c.channel === 'Direct' ? 'Straight to the site' : c.channel, value: c.count }))) : '') +
         (engines.length ? sub('Search engines') + bars(engines.map((x) => ({ label: x.name, value: x.count }))) : '') +
+        organicEnquiries +
         (refs.length ? sub('Other sites') + bars(refs.map((r) => ({ label: r.host, value: r.count }))) : '') +
         (srcs.length ? sub('Your tagged links') + bars(srcs.map((x) => ({ label: x.source, value: x.count }))) : '');
 

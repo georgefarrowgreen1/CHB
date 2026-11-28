@@ -14,7 +14,7 @@
 //  show (push.php?action=sw_notify) and relays release reloads to open pages.
 //  Keep this file in the SAME folder as index.html.
 // ============================================================
-const CACHE = 'chb-cache-v1289';
+const CACHE = 'chb-cache-v1290';
 // admin.js is deliberately NOT precached — it's the owner-only bundle, fetched on
 // demand by loadAdminBundle() (app.js); the fetch handler caches it on first use
 // (keyed on its ?v= pin), so the offline day sheet can still load it.
@@ -23,7 +23,7 @@ const CACHE = 'chb-cache-v1289';
 // Icons are precached BOTH bare (in-page <img>/notification icons) and with the
 // ?v=3 pins the <link rel=icon> tags actually request — cache.match keys include
 // the query string, so a bare entry never satisfies a pinned request.
-const CORE = ['index.html', 'logo.svg', 'logo.svg?v=3', 'favicon.png', 'favicon.png?v=3', 'apple-touch-icon.png', 'apple-touch-icon.png?v=3', 'manifest.json', 'app.css?v=401', 'app.js?v=1239', 'guest-app.css?v=73', 'guest-app.js?v=42'];
+const CORE = ['index.html', 'logo.svg', 'logo.svg?v=3', 'favicon.png', 'favicon.png?v=3', 'apple-touch-icon.png', 'apple-touch-icon.png?v=3', 'manifest.json', 'app.css?v=402', 'app.js?v=1240', 'guest-app.css?v=73', 'guest-app.js?v=42'];
 // uploads/ images live in their own size-capped bucket so galleries stay fast and
 // available offline WITHOUT growing the main cache without bound (every image ever
 // viewed used to accumulate forever in CACHE).
@@ -95,13 +95,10 @@ self.addEventListener('fetch', (/** @type {any} */ event) => {
         // Network-first: fresh HTML when online, cached shell when offline.
         // Prefer the navigation-preload response (already in flight, see
         // activate) over starting a new fetch.
-        // Only SHELL routes may refresh the cached shell: /, /index.html and the
-        // routes that serve index.html server-side (/cottages/<slug>,
-        // /experiences). Standalone pages (/review/<slug>, /status, blocked.php —
-        // some even sent Cache-Control: no-store) used to overwrite the shell,
-        // so an installed PWA opened offline rendered the review page as the app.
-        const isShellNav = !/\/(review|status)(\/|$)/.test(url.pathname)
-            && (/(\/|\/index\.html)$/.test(url.pathname) || /\/cottages\/[^/]+\/?$/.test(url.pathname) || /\/experiences\/?$/.test(url.pathname));
+        // Only home can replace the generic offline shell. A cottage response now
+        // has its own active page and metadata, and public guides use a different template.
+        const isShellNav = url.pathname === new URL('./', self.location.href).pathname
+            || url.pathname === new URL('index.html', self.location.href).pathname;
         event.respondWith((async () => {
             try {
                 const res = (await event.preloadResponse) || (await fetch(req));

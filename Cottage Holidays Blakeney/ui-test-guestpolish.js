@@ -313,7 +313,7 @@ const REVIEWS = [
     // ------------------------------------------------------------------
     // The removed inline editor saved wording to localStorage, and three boot paths
     // went on replaying it over the owner's saved content: the page's editable text,
-    // the cottage page, and the hidden SEO block. On a device that once used it, an
+    // the cottage page, and the search metadata. On a device that once used it, an
     // old title beat the real one.
     console.log('§13 old browser storage never overrides the saved wording');
     page = await open({ store: { 'hero-title': 'STALE HERO', 'jollyboat-title': 'STALE TITLE', 'jollyboat-desc': 'STALE DESC', 'nn-property-content': JSON.stringify({ jollyboat: { title: 'STALE OBJ', desc: 'STALE OBJ DESC' } }) } });
@@ -322,10 +322,13 @@ const REVIEWS = [
     await page.evaluate(() => openProperty('jollyboat')); await page.waitForTimeout(700);
     const propTxt = await page.evaluate(() => ({ t: (document.getElementById('prop-title') || {}).textContent || '', d: (document.getElementById('prop-desc') || {}).textContent || '' }));
     ok(!/STALE/.test(propTxt.t + propTxt.d) && propTxt.t.trim().length > 0, `the cottage page's title and description are the saved ones (“${propTxt.t.trim()}”)`);
-    const seo = await page.evaluate(() => (document.getElementById('seo-cottages') || {}).textContent || '');
-    ok(seo.length > 0 && !/STALE/.test(seo), 'the hidden SEO block carries no stale wording');
-    const seoSaved = await page.evaluate(() => { siteContent['jollyboat-title'] = 'Jollyboat by the Quay'; renderSeoText(); return (document.getElementById('seo-cottages') || {}).textContent || ''; });
-    ok(/Jollyboat by the Quay/.test(seoSaved), 'the SEO block follows the owner\'s saved title');
+    const seo = await page.evaluate(() => ({
+        title: document.title,
+        description: document.querySelector('meta[name="description"]').content,
+        oldBlock: !!document.querySelector('.seo-text'),
+    }));
+    ok(seo.title.includes('Jollyboat') && !/STALE/.test(seo.title + seo.description), 'the cottage metadata carries no stale device wording');
+    ok(!seo.oldBlock, 'there is no separately maintained hidden SEO copy');
     await page.close();
 
     console.log(fails ? `\n${fails} FAILED` : '\nALL GUEST POLISH CHECKS PASSED');
