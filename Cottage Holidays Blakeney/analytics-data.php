@@ -58,6 +58,27 @@ function pv_classify_ref($host)
     return ['channel' => 'Referral', 'name' => $host];
 }
 
+// Enquiry attribution matches recognized search hosts, not substrings in arbitrary domains.
+function pv_search_referrer($host): ?string
+{
+    if (!is_string($host)) {
+        return null;
+    }
+    $host = strtolower(rtrim($host, '.'));
+    if (str_starts_with($host, 'www.')) {
+        $host = substr($host, 4);
+    }
+    if (preg_match('/^google\.(?:com|[a-z]{2}|(?:com|co)\.[a-z]{2})$/D', $host)) {
+        return $host;
+    }
+    $engines = [
+        'bing.com', 'duckduckgo.com', 'html.duckduckgo.com', 'lite.duckduckgo.com',
+        'search.yahoo.com', 'yandex.com', 'yandex.ru', 'ecosia.org',
+        'search.brave.com', 'baidu.com', 'startpage.com', 'qwant.com', 'search.aol.com',
+    ];
+    return in_array($host, $engines, true) ? $host : null;
+}
+
 // How long the raw rows are kept. The page offers a 12-month window, and the rows
 // were cut at 180 days, so "12 months" showed six months of visits beside twelve
 // months of bookings. 400 days holds a full year with room to spare.
@@ -73,7 +94,7 @@ const ANALYTICS_KEEP_DAYS = 400;
 // cannot change: a view's time on page is written up to an hour after the view
 // (track.php), so a day waits two hours past its end. A different
 // ANALYTICS_ROLLUP_VERSION is rebuilt from the raw rows.
-const ANALYTICS_ROLLUP_VERSION = 1;
+const ANALYTICS_ROLLUP_VERSION = 2;
 const ANALYTICS_SETTLE_HOURS = 2;
 // One row of pv_day per day, per figure, per value. Each is [dim, column, which rows];
 // the column '' is a plain count, and 'p' also sums the time on page.
@@ -86,6 +107,7 @@ const PV_DIMS = [
     ['s', 'source', "event IS NULL AND source IS NOT NULL AND source <> ''"],
     ['m', 'device', 'event IS NULL AND device IS NOT NULL'],
     ['e', 'event', 'event IS NOT NULL'],
+    ['o', 'referrer_host', "event = 'enquiry_submit' AND source IS NULL AND referrer_host IS NOT NULL AND referrer_host <> ''"],
 ];
 
 // A wall-clock date or time moved by whole days, as MySQL moves a DATETIME (no zone).
@@ -456,6 +478,12 @@ function analytics_summary($days, array $opt = [])
                 $events[$r['k']] = $r['c'];
             }
         }
+        $organicEnquiries = 0;
+        foreach (pv_keyed($cur, 'o') as $r) {
+            if (pv_search_referrer($r['k']) !== null) {
+                $organicEnquiries += $r['c'];
+            }
+        }
 
         // Device split (mobile / tablet / desktop) — guarded: the column may not
         // exist yet on a DB that hasn't run migration-analytics-v3.sql.
@@ -534,6 +562,7 @@ function analytics_summary($days, array $opt = [])
             'searchEngines' => $enginesOut,
             'sources' => array_map(fn($r) => ['source' => $r['k'], 'count' => $r['c']], pv_keyed($cur, 's', 8)),
             'events' => $events,
+            'organicEnquiries' => $organicEnquiries,
             'devices' => $devices,
             'enquiries' => $enquiriesN,
             'bookings' => $bookingsN,

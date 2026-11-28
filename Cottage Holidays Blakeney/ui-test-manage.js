@@ -618,6 +618,7 @@ const ok = (b, m) => { console.log(`  ${b ? '✓' : '✗'} ${m}`); if (!b) fails
 
   console.log('§4d photos are a GRID, the home-page card previews the real tile');
   const pb = await page.evaluate(async () => {
+    siteContent['images-21a'] = ['uploads/manage-front.jpg', 'uploads/manage-living.jpg', 'uploads/manage-patio.jpg'];
     settingsOpenAccom('21a');
     const grid = document.getElementById('accom-photos-21a');
     const cells = grid ? grid.querySelectorAll('.acp-cell') : [];

@@ -178,16 +178,21 @@ $REGISTRY = [
     // ---- Public HTML routes (SEO / infrastructure pages) -------------------
     'blocked.php' => ['page', [], 'the request-firewall block page'],
     'cottage.php' => ['page', [], '/cottages/<slug> server-rendered for crawlers'],
+    'cottages.php' => ['page', [], 'public cottage comparison and property links'],
     'experiences-page.php' => ['page', [], '/experiences shell (no list, noindex — booked guests only)'],
     'hero-shell.php' => ['page', [], 'hero-image shell used by the SEO routes'],
     'shell-etag.php' => ['page', [], 'conditional-GET ending shared by the three SSR shell routes'],
     'home.php' => ['page', [], '/ server-rendered for crawlers'],
+    'staying-in-blakeney.php' => ['page', [], 'public guide to staying in Blakeney'],
 
     // ---- Include-only libraries (no routing; requesting them runs nothing) --
     'activity-lib.php' => ['lib', [], 'log_activity helpers'],
     'analytics-data.php' => ['lib', [], 'analytics_summary() shared by track.php + the digest'],
     'chat-lib.php' => ['lib', [], 'chat thread helpers'],
     'config.php' => ['lib', [], 'constants only'],
+    'cottage-ssr.php' => ['lib', [], 'published cottage content and first-paint rendering helpers'],
+    'public-pages-lib.php' => ['lib', [], 'rendering and published data helpers for the public guide and cottage comparison'],
+    'seo-lib.php' => ['lib', [], 'public page metadata and structured data helpers'],
     'csp-lib.php' => ['lib', [], 'pure CSP severity/matcher for csp-report.php (no I/O, no entry)'],
     'backup-crypt.php' => ['lib', [], 'pure AES-256-CBC/PBKDF2 encryption of the weekly dump before it is emailed (openssl container format); required by backup.php, no entry point of its own'],
     'sweep-lib.php' => ['lib', [], 'pure safe-to-move arithmetic for accounts.php (no I/O, no entry)'],

@@ -187,9 +187,23 @@ $cfg .= "\ndefine('CHB_PAYLOAD_FP_STRICT', true);\n";
 $cfg .= "\ndefine('MAIL_POP_HOST', '127.0.0.1');\ndefine('MAIL_POP_PORT', $POP_PORT);\n";
 file_put_contents($work . '/config.php', $cfg);
 
+// PHP's built-in server does not read .htaccess. Exercise the same public
+// cottage URL Apache rewrites, so the handler receives the canonical URI.
+$router = $work . '/router.php';
+file_put_contents($router, <<<'PHP'
+<?php
+$path = (string) parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH);
+if (str_starts_with($path, '/cottages/')) {
+    require __DIR__ . '/cottage.php';
+    return true;
+}
+return false;
+PHP);
+
 // `exec` so php replaces the sh -c wrapper — proc_terminate must reach the
 // server itself, or an orphaned php -S squats the port for the next run.
-$server = proc_open("exec php -S 127.0.0.1:$HTTP_PORT -t " . escapeshellarg($work) . ' 2>' . escapeshellarg($work . '/server.log'), [], $pipes);
+$server = proc_open("exec php -S 127.0.0.1:$HTTP_PORT -t " . escapeshellarg($work)
+    . ' ' . escapeshellarg($router) . ' 2>' . escapeshellarg($work . '/server.log'), [], $pipes);
 register_shutdown_function(function () use ($server, $rootDb, $DB_NAME, $work) {
     if (is_resource($server)) {
         proc_terminate($server);
@@ -2290,16 +2304,9 @@ $shellGet = function (string $path, string $inm = '') {
     }
     return ['code' => $code, 'etag' => $etag, 'cc' => $cc, 'len' => strlen((string) $raw), 'raw' => (string) $raw];
 };
-// php -S serves no rewrites, so the routes are addressed by filename. cottage.php
-// needs a real slug or it 404s by design.
-$slugRow = $rootDb->query("SELECT slug FROM properties WHERE archived_at IS NULL ORDER BY sort_order LIMIT 1")->fetchColumn();
-// cottage.php reads the slug out of REQUEST_URI (`/cottages/<slug>`), not a query
-// string — php -S applies no rewrite, so the path is appended to the script and
-// PHP's built-in server passes it through. A `?slug=` query reached the regex not
-// at all and served the UNTOUCHED shell, which passed every check below while
-// proving nothing about the cottage route; the assertion under $shellRoutes now
-// requires cottage.php's bytes to DIFFER from home.php's.
-$shellRoutes = ['/home.php', '/experiences-page.php', '/cottage.php/cottages/' . rawurlencode((string) $slugRow)];
+// The fixture routes the public cottage URL through the actual page handler.
+$slugRow = $rootDb->query("SELECT COALESCE(NULLIF(slug, ''), prop_key) FROM properties WHERE archived_at IS NULL AND unlisted = 0 ORDER BY sort_order LIMIT 1")->fetchColumn();
+$shellRoutes = ['/home.php', '/experiences-page.php', '/cottages/' . rawurlencode((string) $slugRow)];
 foreach ($shellRoutes as $route) {
     $r1 = $shellGet($route);
     $name = ltrim(explode('?', $route)[0], '/');
@@ -2322,12 +2329,18 @@ foreach ($shellRoutes as $route) {
     $r6 = $shellGet($route, '"0000000000000000000000000000dead"');
     it_check('a stale validator gets the page, not a 304', $r6['code'] === 200 && $r6['len'] > 8000, "code {$r6['code']} len {$r6['len']}");
 }
-// …and cottage.php really rendered a COTTAGE. Byte-identical output to home.php
-// means it fell through to the untouched shell, which is exactly what a wrong
-// slug produces — the checks above would all still pass on it.
+// …and the first HTML response contains the cottage's visible heading.
 $homeTag = $shellGet('/home.php')['etag'];
-$cottTag = $shellGet($shellRoutes[2])['etag'];
-it_check('cottage.php rendered the cottage, not the bare shell', $cottTag !== '' && $cottTag !== $homeTag, "cottage $cottTag vs home $homeTag");
+$cottageShell = $shellGet($shellRoutes[2]);
+it_check('the cottage has its own shell and server-rendered heading',
+    $cottageShell['etag'] !== '' && $cottageShell['etag'] !== $homeTag
+    && preg_match('/<h1\b[^>]*\bid="prop-title"[^>]*>[^<]+<\/h1>/', $cottageShell['raw']) === 1);
+$metadata = $shellGet($shellRoutes[2] . '?metadata=1');
+preg_match('#<script type="application/ld\+json" id="seo-graph">(.*?)</script>#s', $cottageShell['raw'], $cottageGraph);
+$routeSeo = json_decode($metadata['raw'], true);
+it_check('cottage metadata requested in the app matches the direct response', $metadata['code'] === 200
+    && isset($routeSeo['schema'], $cottageGraph[1]) && $routeSeo['schema'] === json_decode($cottageGraph[1], true));
+it_check('the metadata request also rejects unknown cottages', $shellGet('/cottages/missing-fixture?metadata=1')['code'] === 404);
 // The other half: sw.js listed BOTH './' and 'index.html', which htaccess rewrites
 // to the same home.php — so a new install downloaded the shell twice.
 $swSrc = (string) file_get_contents(__DIR__ . '/sw.js');
@@ -5368,6 +5381,25 @@ it_check('§76 a visitor\'s availability read and the clash check can use (prop_
 it_check('§76 the owner\'s enquiry list can use (declined_at, created_at)', strpos($ex76('SELECT * FROM enquiries WHERE declined_at IS NULL ORDER BY created_at ASC', []), 'idx_enq_declined') !== false, '');
 $r = http($admin, 'GET', '/track.php?action=summary&days=30');
 it_check('§76 Analytics no longer works out a figure nothing reads', $r['code'] === 200 && is_array($r['json'] ?? null) && !array_key_exists('visitorMix', $r['json']) && array_key_exists('uniqueVisitors', $r['json']), substr($r['raw'], 0, 200));
+$before76 = $r['json']['organicEnquiries'] ?? null;
+$path76 = '/it76-search-enquiry';
+foreach ([
+    ['event' => 'enquiry_submit', 'organic_ref' => 'www.google.co.uk'],
+    ['event' => 'enquiry_submit', 'organic_ref' => 'bing.com', 'source' => 'paid-search'],
+    ['event' => 'enquiry_submit', 'organic_ref' => 'google.co.uk.example.org'],
+    ['event' => 'enquiry_submit', 'ref' => 'https://www.google.com'],
+    ['event' => 'enquiry_open', 'organic_ref' => 'search.brave.com'],
+] as $visit76) {
+    http($noJar, 'POST', '/track.php', $visit76 + ['path' => $path76]);
+}
+$organic76 = $rootDb->prepare('SELECT referrer_host FROM pageviews WHERE path = ? ORDER BY id');
+$organic76->execute([$path76]);
+$refs76 = $organic76->fetchAll(PDO::FETCH_COLUMN);
+$summary76 = http($admin, 'GET', '/track.php?action=summary&days=30');
+it_check('§76 only the enquiry sent from an identified untagged search visit is attributed to search',
+    $refs76 === ['google.co.uk', null, null, null, null] && is_int($before76)
+    && ($summary76['json']['organicEnquiries'] ?? null) === $before76 + 1, json_encode([$refs76, $summary76['json']['organicEnquiries'] ?? null]));
+$rootDb->prepare('DELETE FROM pageviews WHERE path = ?')->execute([$path76]);
 $rootDb->exec('DELETE FROM payments WHERE booking_id IN (' . implode(',', $ids76) . ')');
 $rootDb->exec('DELETE FROM bookings WHERE id IN (' . implode(',', array_merge($ids76, [$regClosed76, $regOpen76])) . ')');
 $rootDb->exec("DELETE FROM content WHERE item_key IN ('mailbox-poll', 'guest-ping-7676', 'guest-ping-7677')");

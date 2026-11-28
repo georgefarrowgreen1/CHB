@@ -118,7 +118,10 @@ const subsOk = (name, list, floor) => {
     const face = await page.evaluate(() => { const h = document.getElementById('prop-title'); const serif = getComputedStyle(document.documentElement).getPropertyValue('--font-serif').trim().split(',')[0].replace(/["']/g, '').trim(); return { fam: getComputedStyle(h).fontFamily, serif, edit: h.hasAttribute('data-edit-text') }; });
     ok(face.edit && face.fam.includes(face.serif), `${w}: #prop-title is owner-editable AND paints in ${face.serif} (${face.fam.split(',')[0]})`);
     // §7 the rag, on the guest side
-    const rag = await page.evaluate(() => ({ p: getComputedStyle(document.querySelector('#prop-desc, .prop-feature-sub, p')).textWrap, sub: getComputedStyle(document.querySelector('.prop-feature-sub') || document.body).textWrap }));
+    const rag = await page.evaluate(() => {
+      const wrap = (el) => el ? getComputedStyle(el).textWrap : '';
+      return { p: wrap(document.getElementById('prop-desc')), sub: wrap(document.querySelector('#view-21a .prop-feature-sub')) };
+    });
     if (w === 390) ok(rag.p === 'pretty' && rag.sub === 'pretty', `prose and the feature subs wrap pretty (${rag.p} / ${rag.sub})`);
     if (w === 390) {
       console.log('§2 reach 44 — the picker\'s month arrows');

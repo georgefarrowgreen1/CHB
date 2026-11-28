@@ -6,6 +6,7 @@
 //    {path, prop, ref, source}     -> record a page view
 //    {event, prop, source}         -> record a named intent event
 //                                     (book_click|enquiry_open|enquiry_submit|pay_start)
+//    Enquiry events accept an optional organic_ref (bare search hostname) when untagged.
 //    {search:{mode,adults,children,nights,month,check_in,results,found}}
 //                                  -> record a homepage availability search
 //    No cookies. No raw IP/UA stored — only a salted one-way hash so unique
@@ -141,10 +142,14 @@ if ($method === 'POST') {
     $source = trim((string) ($in['source'] ?? ''));
     $source = $source === '' ? null : substr(preg_replace('/[^a-z0-9 ._\-]/i', '', $source), 0, 60);
 
-    // Referrer: bare host only (no path/query), and never our own domain.
+    // Enquiry attribution comes from the landing in this tab. The HTTP Referer
+    // on the event itself only describes the page that called this endpoint.
     $refHost = null;
-    $ref = (string) ($in['ref'] ?? ($_SERVER['HTTP_REFERER'] ?? ''));
-    if ($ref !== '') {
+    if ($event === 'enquiry_submit') {
+        $refHost = $source === null ? pv_search_referrer($in['organic_ref'] ?? null) : null;
+    } else {
+        // Keep the bare referrer host (no path/query), excluding our own domain.
+        $ref = (string) ($in['ref'] ?? ($_SERVER['HTTP_REFERER'] ?? ''));
         $h = parse_url($ref, PHP_URL_HOST);
         if ($h) {
             $h = strtolower(preg_replace('/^www\./', '', $h));

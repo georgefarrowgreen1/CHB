@@ -957,16 +957,14 @@ try {
 } catch (e) { check('migration naming check ran (' + e.message + ')', false); }
 
 // 6d. JSON-LD structured data parses.
-const ld = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/);
+const ld = html.match(/<script type="application\/ld\+json" id="seo-graph">([\s\S]*?)<\/script>/);
 let ldOk = false; try { if (ld) { JSON.parse(ld[1]); ldOk = true; } } catch (e) {}
 check('JSON-LD structured data is valid JSON', ldOk);
 
 // 6e. CSS braces balanced. The bulk of the CSS now lives in app.css (extracted
-// from the old inline <style>); fall back to an inline <style> if present.
+// from the old inline <style>); the no-script override is only a few rules.
 let cssText = '';
-const inlineStyle = html.match(/<style>([\s\S]*?)<\/style>/);
-if (inlineStyle) cssText = inlineStyle[1];
-else { try { cssText = fs.readFileSync(path.join(path.dirname(HTML_PATH), 'app.css'), 'utf8'); } catch (e) {} }
+try { cssText = fs.readFileSync(path.join(path.dirname(HTML_PATH), 'app.css'), 'utf8'); } catch (e) {}
 const braceBal = cssText ? (cssText.split('{').length - cssText.split('}').length) : 1;
 check('CSS braces balanced (app.css)', braceBal === 0);
 
@@ -1006,8 +1004,8 @@ check('viewport-fit=cover present', /viewport-fit=cover/.test(html));
         /data-edit-img="hero-bg" style="background-image: url\('hero\.jpg'\);"/,
         /<meta property="og:image" content="[^"]*"/,
         /<meta name="twitter:image" content="[^"]*"/,
-        // cottage.php injects each cottage's aggregateRating after its node id:
-        /"@id": "https:\/\/cottageholidaysblakeney\.co\.uk\/#cottage-21a",/,
+        // The property response replaces the page graph with its own listing.
+        /<script type="application\/ld\+json" id="seo-graph">/,
     ];
     const lost = anchors.filter(re => !re.test(html));
     check('server-render injection anchors all present in index.html' + (lost.length ? ' (' + lost.length + ' missing)' : ''), lost.length === 0);
@@ -1032,7 +1030,7 @@ check('viewport-fit=cover present', /viewport-fit=cover/.test(html));
     // the third parties, and the SCREEN names a control routes to ("Open
     // Notifications" names a destination, it is not a shout).
     const COPY_ALLOW = new Set([
-        'Cottage', 'Cottages', 'Holidays', 'Blakeney', 'Norfolk', 'Westgate', 'Jollyboat', 'Pimpernel',
+        'Cottage', 'Cottages', 'Holidays', 'Blakeney', 'Norfolk', 'Westgate', 'Jollyboat', 'Pimpernel', 'Boltholes',
         'Quay', 'Coast', 'Britain', 'England', 'Wales', 'London',
         'Square', 'Monzo', 'Business', 'Open', 'Banking', 'Airbnb', 'Vrbo', 'Google', 'Apple', 'Safari', 'Chrome', 'Mac', 'Windows', 'Android',
         'Face', 'Touch', 'Home', 'Screen', 'Wifi', 'Stripe', 'Twilio', 'Outlook', 'Gmail',
@@ -2268,7 +2266,7 @@ console.log('\n== 7. Every required PHP file survives the deploy ==');
     // purpose, so a dev tool can't ship by accident and a page script can't be missed.
     const js = [...shipped].filter((f) => !f.includes('/') && f.endsWith('.js')).sort();
     check(`the shipped scripts are exactly the site's own (${js.join(', ')})`,
-        JSON.stringify(js) === JSON.stringify(['admin.js', 'app.js', 'guest-app.js', 'status.js', 'sw.js']));
+        JSON.stringify(js) === JSON.stringify(['admin.js', 'app.js', 'guest-app.js', 'search-attribution.js', 'status.js', 'sw.js']));
     // The runtime folders ship as their guard files only (a working copy has photos and
     // session files in them; the host keeps its own).
     const runtime = [...shipped].filter((f) => /^(uploads|sessions|backups)\//.test(f)).sort();

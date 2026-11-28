@@ -194,15 +194,9 @@ const waitModal = (page, fn, arg = null, ms = 5000) => page.waitForFunction(fn, 
   ctl.fail = false;
 
   console.log('3. the search-result markup');
-  const ldNode = await page.evaluate(() => {
-    renderSeoText();
-    const el = document.getElementById('seo-dynamic');
-    const g = el ? JSON.parse(el.textContent)['@graph'] : [];
-    return g.find((n) => n['@type'] === 'LodgingBusiness') || null;
-  });
-  const agg = ldNode && ldNode.aggregateRating;
-  ok(!!agg && agg.reviewCount === String(want.ld.n) && agg.ratingValue === want.ld.avg.toFixed(1), `it states every guest review's figures (${agg && agg.reviewCount} · ${agg && agg.ratingValue})`);
-  ok(!!ldNode && Array.isArray(ldNode.review) && ldNode.review.length === 12, `…and lists twelve of them (${ldNode && ldNode.review && ldNode.review.length})`);
+  const selfServing = await page.evaluate(() => Array.from(document.querySelectorAll('script[type="application/ld+json"]'))
+    .some((node) => /"aggregateRating"|"reviewBody"/.test(node.textContent)));
+  ok(!selfServing, 'guest reviews are visible in the UI without self-serving business rating markup');
   await page.close();
 
   console.log('4. the owner holds every review, and asks nothing');
