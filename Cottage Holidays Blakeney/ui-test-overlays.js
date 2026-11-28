@@ -79,6 +79,7 @@ const OVERLAYS = [
     const page = t.page;
     page.on('pageerror', (e) => { console.log('  PAGEERR:', e.message); fails++; });
     await page.route(/\.php/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(STUB) }));
+    await page.route(/\/bootstrap\.php(?:\?|$)/, (r) => r.fulfill({ json: { ok: true, content: { content: { 'images-jollyboat': ['icon-512.png'] } } } }));
     await page.goto(t.base + '/index.html', { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(1200);
     await page.evaluate(() => { currentGuest = { email: 'g@e.com', name: 'G', phone: '', address: '', postcode: '' }; });
