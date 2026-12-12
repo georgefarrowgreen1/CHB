@@ -7,6 +7,39 @@
 //  reviews on screen" and "The page before the script".
 // ============================================================
 
+require_once __DIR__ . '/stamps-lib.php';
+
+const REVIEW_SUMMARY_TABLES = ['direct_leads', 'guest_reviews', 'guests'];
+
+// HTML and JSON read the same saved summary. Its data is independent of
+// the request URL, and both entry points must use the same hour boundary.
+function reviews_fingerprint(?array $stamps, array $curated): string
+{
+    if ($stamps === null) {
+        return '';
+    }
+    ksort($stamps);
+    $inputs = [chb_payload_code_fp(), intdiv(time(), 3600), $stamps, $curated];
+    $json = json_encode($inputs, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    return $json === false ? '' : substr(hash('sha256', $json), 0, 32);
+}
+
+function reviews_cached_summary(string $fp, $memo): ?array
+{
+    if ($fp === '' || !is_array($memo) || ($memo['fp'] ?? '') !== $fp) {
+        return null;
+    }
+    $body = $memo['body'] ?? null;
+    if (!is_array($body) || ($body['v'] ?? null) !== 2 || !is_int($body['n'] ?? null) || !is_int($body['sum'] ?? null)
+        || !is_array($body['props'] ?? null) || !is_array($body['list'] ?? null) || !is_array($body['ld'] ?? null)) {
+        return null;
+    }
+    // Decoding the memo turns an empty per-property map into an array.
+    // Keep the JSON shape identical to a fresh build, even with zero reviews.
+    $body['props'] = (object) $body['props'];
+    return $body;
+}
+
 const REVIEWS_PER_COTTAGE = 4;   // the cottage page's cards
 const REVIEWS_ROTATION = 12;     // the homepage's rotating quotes
 const REVIEWS_LD = 12;           // the search-result markup's reviews

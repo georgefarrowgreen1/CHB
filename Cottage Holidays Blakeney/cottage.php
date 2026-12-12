@@ -31,18 +31,8 @@ if ($slug === null) {
 }
 
 try {
-    // Do not use db.php here: it opens a session and can return a JSON error
-    // before this route has a chance to send an HTML response.
-    if (!is_file(__DIR__ . '/config.php')) {
-        throw new RuntimeException('No database configuration.');
-    }
-    require_once __DIR__ . '/config.php';
-    $pdo = new PDO('mysql:host=' . DB_HOST . ';dbname=' . DB_NAME . ';charset=' . DB_CHARSET, DB_USER, DB_PASS, [
-        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-        PDO::ATTR_TIMEOUT => 3,
-    ]);
-
+    require_once __DIR__ . '/ssr-store.php';
+    $pdo = ssr_connection();
     $st = $pdo->prepare('SELECT prop_key, name, slug, max_total, max_adults, address
                          FROM properties
                          WHERE (slug = ? OR prop_key = ?) AND archived_at IS NULL AND unlisted = 0
@@ -66,15 +56,7 @@ try {
 
     // Only this property's public fields are read. In particular, don't load
     // welcome instructions, arrival details or operational content for SSR.
-    $wanted = cottage_public_content_keys($key);
-    $stmt = $pdo->prepare('SELECT item_key, item_value FROM content WHERE item_key IN (' . implode(',', array_fill(0, count($wanted), '?')) . ')');
-    $stmt->execute($wanted);
-    $content = [];
-    foreach ($stmt->fetchAll() as $row) {
-        $raw = $row['item_value'];
-        $value = json_decode((string) $raw, true);
-        $content[$row['item_key']] = $value === null && $raw !== 'null' ? $raw : $value;
-    }
+    $content = ssr_read_content($pdo, cottage_public_content_keys($key));
     $images = cottage_public_images($content['images-' . $key] ?? []);
     if (!$images) {
         $images = cottage_public_images([$content[ssr_card_keys($key)['img']] ?? '']);

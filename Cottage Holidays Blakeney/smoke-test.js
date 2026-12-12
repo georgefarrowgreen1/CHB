@@ -288,6 +288,31 @@ else {
     check('freeGaps: 2-night hole kept at minNights 2', gaps.length > 0 && gaps[0].nights === 2);
     const gaps3 = fg([{ start: td, end: plus(3) }, { start: plus(5), end: plus(9) }], 14, 3);
     check('freeGaps: 2-night hole skipped at minNights 3', gaps3.length > 0 && gaps3[0].start === plus(9));
+    const merged = fg([{ start: plus(7), end: '2199-01-01' }, { start: plus(2), end: plus(5) }, { start: '1900-01-01', end: plus(4) }], 14, 1);
+    check('freeGaps: overlapping, unsorted blocks clipped to the window', merged.length === 1 && merged[0].start === plus(5) && merged[0].nights === 2);
+    const offer = get('firstBookableGap');
+    const rates = vm.runInContext('propertyRates', ctx);
+    const held = vm.runInContext('publicAllAvailability', ctx);
+    const availability = vm.runInContext('propertyAvailability', ctx);
+    const test = (rules, ranges) => {
+        rates.sample = rules;
+        availability.sample = ranges;
+        vm.runInContext('publicAllAvailability = { sample: propertyAvailability.sample }', ctx);
+        return offer('sample', 14, 2, 7);
+    };
+    try {
+        check('late stay: a lower dated minimum opens a two-night gap', test({ minNights: 5, minByDate: [{ from: plus(1), to: plus(1), min: 2 }] }, [{ start: plus(3), end: plus(20) }])?.nights === 2);
+        check('late stay: try later starts after a high dated minimum', test({ minNights: 3, minByDate: [{ from: plus(1), to: plus(2), min: 8 }] }, [])?.start === plus(3));
+        check('late stay: skip a short first gap and respect maximum stay', test({ minNights: 3, maxNights: 4 }, [{ start: plus(3), end: plus(6) }])?.end === plus(10));
+        check('late stay: a seven-night offer cannot meet an eight-night minimum', test({ minNights: 8 }, []) === null);
+        check('late stay: exact gap fits are honoured', test({ minNights: 5, gapFitDays: 7 }, [{ start: td, end: plus(2) }, { start: plus(4), end: plus(20) }])?.nights === 2);
+    } finally {
+        delete rates.sample;
+        delete availability.sample;
+        ctx.heldCalendar = held;
+        vm.runInContext('publicAllAvailability = heldCalendar', ctx);
+        delete ctx.heldCalendar;
+    }
 }
 // dpCheckinFits: a free check-in night must have minNights of consecutive free
 // nights, else the picker blocks it out (a 1-night hole can't start a 2-night stay).

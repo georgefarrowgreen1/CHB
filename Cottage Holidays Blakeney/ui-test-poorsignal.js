@@ -680,6 +680,34 @@ const d = require('./ui-test-lib').d; // the harness's day (today, UK)
         }));
         ok(filled.keys.includes('21a') && filled.ranges === 1,
             `…and propertyAvailability is filled from it (${JSON.stringify(filled)})`);
+        hits.length = 0;
+        await p.evaluate(() => Promise.all([loadPublicAvailability(), loadPublicAvailability(), loadAvailability('21a')]));
+        ok(hits.join() === 'all', 'overlapping search and calendar reads share the same request');
+        const race = await p.evaluate(async () => {
+            const original = window.apiGet;
+            const reads = [];
+            window.apiGet = () => new Promise((resolve) => reads.push(resolve));
+            try {
+                const old = loadAvailability('21a');
+                const joined = loadAvailability('21a');
+                const refresh = loadPublicAvailability();
+                const clash = loadPublicAvailability(true);
+                if (reads.length !== 3) return false;
+                const newer = [{ start: '2030-05-01', end: '2030-05-06' }];
+                reads[2]({ props: { '21a': newer } });
+                await clash;
+                reads[1]({ props: { '21a': [] } });
+                reads[0]({ ranges: [] });
+                await Promise.all([old, joined, refresh]);
+                const bad = loadPublicAvailability();
+                reads[3]({ props: { '21a': null } });
+                await bad;
+                return propertyAvailability['21a'] === newer && publicAllAvailability['21a'] === newer;
+            } finally {
+                window.apiGet = original;
+            }
+        });
+        ok(race, 'a fresh read after a clash survives out-of-order responses and a malformed refresh');
         await p.close();
     }
 

@@ -47,9 +47,8 @@ try {
 // THE SETTINGS THIS ANSWER READS, IN ONE QUERY (db.php content_prefetch): each was a
 // query of its own, 12 of the 44 a "nothing new" refresh made on a five-year business. A
 // setting a part reads that is not named here is still read, by itself.
-$livePks = [];
 try {
-    $livePks = array_values(array_filter(array_map(fn($r) => (string) ($r['prop_key'] ?? ''), db()->query('SELECT prop_key FROM properties WHERE archived_at IS NULL')->fetchAll())));
+    $livePks = db()->query('SELECT prop_key FROM properties WHERE archived_at IS NULL')->fetchAll(PDO::FETCH_COLUMN);
 } catch (\Throwable $e) {
     $livePks = [];
 }
@@ -57,11 +56,7 @@ content_prefetch(array_merge(array_map(fn($pk) => 'ical-status-' . $pk, $livePks
 
 $feeds = [];
 try {
-    foreach (array_map(fn($pk) => ['prop_key' => $pk], $livePks) as $row) {
-        $pk = (string) ($row['prop_key'] ?? '');
-        if ($pk === '') {
-            continue;
-        }
+    foreach ($livePks as $pk) {
         $st = content_json('ical-status-' . $pk, []);
         $at = (string) ($st['at'] ?? '');
         if ($at === '') {
@@ -118,18 +113,7 @@ try {
 // reported, never a 500 that takes the whole back office's first paint with it
 // — loadData() already keeps its last good copy per store and each loader can
 // fetch its own endpoint (see "A POOR SIGNAL MUST NOT MOVE THE OWNER").
-$part = function (string $fn) {
-    try {
-        if (!function_exists($fn)) {
-            chb_log_server_error('Missing payload helper', 'admin-bootstrap: ' . $fn . '() is not defined — is the deploy complete?', __FILE__, 0);
-            return null;
-        }
-        return $fn();
-    } catch (\Throwable $e) {
-        chb_log_server_error('Payload error', 'admin-bootstrap: ' . $fn . '() failed — ' . $e->getMessage(), $e->getFile(), $e->getLine());
-        return null;
-    }
-};
+$part = bootstrap_reader(__FILE__);
 // Which Needs-you rows the owner has swiped away. Their own record of what they
 // have already seen, kept server-side so a dismissal made on the phone holds on the
 // Mac — and carried HERE, on the payload the strip already waits on, because an

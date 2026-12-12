@@ -402,7 +402,19 @@ function analytics_summary($days, array $opt = [])
         }
 
         // Page views only (event IS NULL) for all the "traffic" figures.
-        $total = pv_count($cur, 'v');
+        $byDay = [];
+        if ($cur['d1'] !== null) {
+            foreach (pv_rows("SELECT day d, n c FROM pv_day WHERE dim = 'v' AND day BETWEEN ? AND ?", [$cur['d1'], $cur['d2']]) as $r) {
+                $byDay[(string) $r['d']] = (int) $r['c'];
+            }
+        }
+        foreach (pv_rows('SELECT DATE(created_at) d, COUNT(*) c FROM pageviews WHERE event IS NULL AND ' . $cur['raw'] . ' GROUP BY DATE(created_at)', $cur['rawP']) as $r) {
+            $byDay[(string) $r['d']] = ($byDay[(string) $r['d']] ?? 0) + (int) $r['c'];
+        }
+        ksort($byDay);
+        $daily = array_map(fn($d, $c) => ['d' => $d, 'c' => $c], array_keys($byDay), $byDay);
+        // The chart spans the same raw and rolled-up window as the headline.
+        $total = array_sum($byDay);
         $uniq = pv_unique($cur);
         // The immediately preceding window of equal length, for a period-over-period delta.
         // A window before this one that the kept rows do not wholly cover is no
@@ -429,26 +441,21 @@ function analytics_summary($days, array $opt = [])
         }
 
         // Last 7 days ("this week") + the 7 days before that (for a trend %).
-        $week = $win(7);
-        $weekViews = pv_count($week, 'v');
-        $weekUnique = pv_unique($week);
-        $prevWeek = pv_count($win(14, 7), 'v');
-
-        $byDay = [];
-        if ($cur['d1'] !== null) {
-            foreach (pv_rows("SELECT day d, n c FROM pv_day WHERE dim = 'v' AND day BETWEEN ? AND ?", [$cur['d1'], $cur['d2']]) as $r) {
-                $byDay[(string) $r['d']] = (int) $r['c'];
-            }
+        if ($days === 7) {
+            $weekViews = $total;
+            $weekUnique = $uniq;
+            $prevWeek = $prevTotal;
+        } else {
+            $week = $win(7);
+            $weekViews = pv_count($week, 'v');
+            $weekUnique = pv_unique($week);
+            $prevWeek = pv_count($win(14, 7), 'v');
         }
-        foreach (pv_rows('SELECT DATE(created_at) d, COUNT(*) c FROM pageviews WHERE event IS NULL AND ' . $cur['raw'] . ' GROUP BY DATE(created_at)', $cur['rawP']) as $r) {
-            $byDay[(string) $r['d']] = ($byDay[(string) $r['d']] ?? 0) + (int) $r['c'];
-        }
-        ksort($byDay);
-        $daily = array_map(fn($d, $c) => ['d' => $d, 'c' => $c], array_keys($byDay), $byDay);
 
         // Channels + search engines: classify every referrer'd page view.
         $allRefs = pv_keyed($cur, 'r');
-        $direct = pv_count($cur, 'd');
+        // The unrestricted 'r' dimension contains every view with a referrer.
+        $direct = $total - array_sum(array_column($allRefs, 'c'));
         $channels = ['Direct' => $direct, 'Search' => 0, 'Social' => 0, 'Referral' => 0];
         $engines = [];
         foreach ($allRefs as $r) {
@@ -501,25 +508,31 @@ function analytics_summary($days, array $opt = [])
             $enquiriesN = (int) pv_rows('SELECT COUNT(*) c FROM enquiries WHERE created_at >= ?', [$since])[0]['c'];
         } catch (\Throwable $e) {
         }
-        try {
-            $bookingsN = (int) pv_rows('SELECT COUNT(*) c FROM bookings WHERE created_at >= ?', [$since])[0]['c'];
-        } catch (\Throwable $e) {
-        }
-        // Bookings that came THROUGH THE SITE: an approved enquiry carries the terms
-        // the guest accepted on the form; a booking the owner added by hand (a phone
-        // call, a repeat guest) never does. `bookings` above counts both, so it is no
-        // measure of what the site turned into stays.
+        // Only bookings from approved site enquiries carry accepted terms.
         $siteBookingsN = 0;
         try {
-            $siteBookingsN = (int) pv_rows('SELECT COUNT(*) c FROM bookings WHERE created_at >= ? AND terms_accepted_at IS NOT NULL', [$since])[0]['c'];
+            $counts = pv_rows('SELECT COUNT(*) bookings, COUNT(terms_accepted_at) site FROM bookings WHERE created_at >= ?', [$since])[0];
+            $bookingsN = (int) $counts['bookings'];
+            $siteBookingsN = (int) $counts['site'];
         } catch (\Throwable $e) {
+            // Retain the overall count on installs that predate the terms column.
+            try {
+                $bookingsN = (int) pv_rows('SELECT COUNT(*) c FROM bookings WHERE created_at >= ?', [$since])[0]['c'];
+            } catch (\Throwable $e) {
+            }
         }
 
         // Search demand (own table; default gracefully if the migration hasn't run).
         $searchDemand = ['total' => 0, 'noResult' => 0, 'topMonths' => [], 'recentNoResult' => []];
         try {
-            $searchDemand['total'] = (int) pv_rows('SELECT COUNT(*) c FROM search_log WHERE created_at >= ?', [$since])[0]['c'];
-            $searchDemand['noResult'] = (int) pv_rows('SELECT COUNT(*) c FROM search_log WHERE created_at >= ? AND found = 0', [$since])[0]['c'];
+            // Keep both range counts in one round trip. Their respective indexes
+            // start with created_at and (found, created_at). A single conditional
+            // count can scan all months of the covering index for a 30-day report.
+            $counts = pv_rows('SELECT
+                (SELECT COUNT(*) FROM search_log WHERE created_at >= ?) searches,
+                (SELECT COUNT(*) FROM search_log WHERE found = 0 AND created_at >= ?) misses', [$since, $since])[0];
+            $searchDemand['total'] = (int) $counts['searches'];
+            $searchDemand['noResult'] = (int) $counts['misses'];
             $searchDemand['topMonths'] = array_map(
                 fn($r) => ['month' => $r['month'], 'count' => (int) $r['c'], 'found' => (int) $r['f']],
                 pv_rows('SELECT month, COUNT(*) c, SUM(found) f FROM search_log WHERE created_at >= ? AND month IS NOT NULL GROUP BY month ORDER BY c DESC, month ASC LIMIT 6', [$since]),

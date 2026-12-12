@@ -84,8 +84,7 @@ stmc(strpos($db, 'new ChbPDO(') !== false && preg_match('/new\s+\\\\?PDO\s*\(/',
 // Files that open a connection of their own (they must never meet db()'s JSON exit).
 const STAMP_OWN_CONNECTIONS = [
     // Readers: they write nothing.
-    'cottage.php' => 'read', 'experiences-page.php' => 'read', 'home.php' => 'read', 'review.php' => 'read',
-    'public-pages-lib.php' => 'read', 'status.php' => 'read',
+    'ssr-store.php' => 'read', 'review.php' => 'read', 'status.php' => 'read',
     // The two public reporters: an entity-less activity row, which no stamped reader lists.
     'blocked.php' => 'noise', 'csp-report.php' => 'noise',
 ];
@@ -116,7 +115,19 @@ foreach (glob($dir . '/*.php') ?: [] as $path) {
     }
     stmc(!$bad, $kind === 'read' ? "$f writes nothing" : "$f writes only entity-less activity rows", implode(' | ', $bad));
 }
-stmc(count($found) >= 6, 'the connection scan found the standalone files (vacuity: ' . count($found) . ')');
+stmc($found !== [] && count($found) === count(STAMP_OWN_CONNECTIONS), 'the connection scan found every registered standalone file', implode(', ', array_keys($found)));
+// A connection obtained from ssr-store is still plain PDO. Keep its callers
+// under the same read-only check as the connection factory itself.
+foreach (glob($dir . '/*.php') ?: [] as $path) {
+    $f = basename($path);
+    if ($f === 'ssr-store.php' || strpos($f, 'test-') === 0) {
+        continue;
+    }
+    $code = $src($f);
+    if (preg_match('/\bssr_connection\s*\(/', $code)) {
+        stmc(!$writes($code), "$f only reads through ssr_connection");
+    }
+}
 foreach (array_keys(STAMP_OWN_CONNECTIONS) as $f) {
     stmc(isset($found[$f]) || !is_file($dir . '/' . $f), "$f is on the list because it opens its own connection", 'it no longer does: take it off');
 }

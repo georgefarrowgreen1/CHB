@@ -26,8 +26,8 @@
   "visitor home page": {
     "bytes": 137359,
     "gz": 31443,
-    "statements": 7,
-    "rowsRead": 1346,
+    "statements": 4,
+    "rowsRead": 39,
     "ms": 1000
   },
   "owner boot": {
@@ -96,7 +96,7 @@
   "owner analytics": {
     "bytes": 4300,
     "gz": 1173,
-    "statements": 53,
+    "statements": 48,
     "rowsRead": 190943,
     "ms": 1040
   },
@@ -117,8 +117,8 @@
   "owner Status": {
     "bytes": 25209,
     "gz": 5361,
-    "statements": 40,
-    "rowsRead": 14761,
+    "statements": 29,
+    "rowsRead": 5979,
     "ms": 1000
   },
   "owner guest list": {
