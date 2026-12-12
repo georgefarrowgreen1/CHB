@@ -2801,6 +2801,23 @@ function content_set_secret($key, $val)
         ->execute([$key, $enc]);
 }
 
+// The backup scheduler and the runner must agree on the same UTC day as
+// uptime-history. Read directly under the runner's lock. A failed read must
+// never be confused with a fresh installation that has no heartbeat yet.
+function cron_completed_today(): bool
+{
+    $raw = db()->query("SELECT item_value FROM content WHERE item_key = 'cron-last-run'")->fetchColumn();
+    if ($raw === false) {
+        return false;
+    }
+    $last = json_decode((string) $raw, true);
+    $stamp = is_string($last) ? strtotime($last) : false;
+    if ($stamp === false || $stamp > time()) {
+        throw new RuntimeException('Invalid daily automation heartbeat');
+    }
+    return gmdate('Y-m-d', $stamp) === gmdate('Y-m-d');
+}
+
 // Dead-man's-switch for the daily cron. The dashboard banner only shows when the
 // owner opens the back office; this pushes them an alert even while they're away.
 // It can't run from cron (cron being dead is the thing we're detecting), so it

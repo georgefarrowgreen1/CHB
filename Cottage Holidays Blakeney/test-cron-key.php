@@ -100,6 +100,7 @@ file_put_contents($fake . '/curl', "#!/bin/bash\n"
     . "out=''; while [ \$# -gt 0 ]; do [ \"\$1\" = -o ] && out=\"\$2\"; shift; done\n"
     . "if [ \"\$code\" = fail ]; then printf 000; exit 28; fi\n"
     . "[ -n \"\$out\" ] && printf 'job answered %s' \"\$code\" > \"\$out\"\n"
+    . "if [ -f \"\$FAKE/answers\" ]; then sed -n \"\${n}p\" \"\$FAKE/answers\" > \"\$out\"; fi\n"
     . "printf '%s' \"\$code\"\n");
 chmod($fake . '/curl', 0700);
 $runJob = function (string $codes, string $call = "job 60 'migrate.php?cron'") use ($fake, $lib): array {
@@ -129,6 +130,31 @@ $r = $runJob('401 401');
 ckc(count($r['calls']) === 2 && $r['rc'] !== 0, 'refused both ways: two calls and a failure, never a third (' . count($r['calls']) . ' calls)');
 $r = $runJob('200', "job 30 'server-check.php?cron' -X POST --data-binary @/dev/null");
 ckc(count($r['calls']) === 1 && strpos($r['calls'][0], '-X POST --data-binary @/dev/null') !== false && strpos($r['calls'][0], 'server-check.php?cron=header') !== false, 'anything after the path reaches curl (the server check posts what it found)');
+// The recovery workflow talks to the same fake curl. A check alone cannot run
+// jobs. A real recovery must see the saved heartbeat and disclose no job body.
+$daily = function (array $responses, bool $checkOnly = false) use ($fake): array {
+    @unlink($fake . '/calls');
+    @unlink($fake . '/n');
+    file_put_contents($fake . '/answers', implode("\n", $responses) . "\n");
+    $env = 'PATH=' . escapeshellarg($fake . ':' . getenv('PATH')) . ' FAKE=' . escapeshellarg($fake)
+        . ' RUNNER_TEMP=' . escapeshellarg($fake) . ' APP_SECRET=' . escapeshellarg(APP_SECRET) . ' SITE_URL=https://example.co.uk'
+        . ' FAKE_CODES="200 200 200" CHECK_ONLY=' . ($checkOnly ? 'true' : 'false');
+    $log = [];
+    exec($env . ' bash ' . escapeshellarg(__DIR__ . '/../.github/scripts/daily-jobs.sh') . ' 2>&1', $log, $rc);
+    $calls = file($fake . '/calls', FILE_IGNORE_NEW_LINES) ?: [];
+    return [$rc, count($calls), substr_count(implode("\n", $calls), '/cron.php?'), implode("\n", $log)];
+};
+$due = '{"ok":true,"completedToday":false}';
+$complete = '{"ok":true,"completedToday":true}';
+$success = '{"ok":true,"ran":15,"failed":0,"private":"private-test-body"}';
+ckc(array_slice($daily([$due], true), 0, 3) === [0, 1, 0], 'check-only does not start a missed run');
+ckc(array_slice($daily([$complete]), 0, 3) === [0, 1, 0], 'the backup leaves a completed day alone');
+ckc(array_slice($daily(['{}']), 0, 3) === [1, 1, 0], 'an unreadable heartbeat cannot start a run');
+$recovered = $daily([$due, $success, $complete]);
+ckc(array_slice($recovered, 0, 3) === [0, 3, 1] && !str_contains($recovered[3], 'private-test-body'), 'one recovery verifies completion and keeps the response private');
+ckc(array_slice($daily([$due, '{"ok":true,"ran":15,"failed":1}']), 0, 3) === [1, 2, 1], 'a failed child job fails the workflow even with HTTP 200');
+ckc(array_slice($daily([$due, $success, $due]), 0, 3) === [1, 3, 1], 'a missing final heartbeat fails without submitting twice');
+ckc(array_slice($daily([$due, '{"ok":true,"ran":0,"skipped":"already-ran"}', $complete]), 0, 3) === [0, 3, 1], 'a host run between the two requests is accepted after verification');
 array_map('unlink', glob($fake . '/*') ?: []);
 @rmdir($fake);
 

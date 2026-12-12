@@ -20,7 +20,8 @@ require_once __DIR__ . '/jobs-lib.php'; // cron_result_ok
 // tell whether the scheduler has moved to the job key.
 $cronVia = cron_auth($_SERVER, $_GET, true);
 $isCron = $cronVia !== '';
-if ($isCron) {
+$fallback = $isCron && isset($_GET['fallback']);
+if ($isCron && !$fallback) {
     cron_auth_note($cronVia);
 }
 if (!$isCron) {
@@ -32,6 +33,19 @@ if (!$isCron) {
     if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
         json_out(['error' => 'Run this from the back office, or use the daily jobs\' address from Manage → Status.'], 405);
     }
+}
+
+// IONOS and GitHub may arrive together. Hold the connection-scoped lock
+// through the final heartbeat write, including for a manual owner run.
+// The request's non-persistent PDO releases it even if the request dies.
+$lock = db()->query("SELECT GET_LOCK(CONCAT('chb_daily_', SHA1(DATABASE())), 0)")->fetchColumn();
+if ((string) $lock !== '1') {
+    json_out(['ok' => false, 'error' => 'Could not start daily jobs exclusively.'], $lock === null ? 503 : 409);
+}
+// The check in the workflow can race a host run. Decide again here, under
+// the lock, for BOTH schedulers. An explicit owner POST can still run now.
+if ($isCron && cron_completed_today()) {
+    json_out(['ok' => true, 'skipped' => 'already-ran', 'ran' => 0, 'jobs' => []]);
 }
 
 // Build an absolute base URL to this folder from the current request, so the
@@ -142,27 +156,21 @@ foreach ($results as $r) {
     }
 }
 
-// Heartbeat: stamp the last successful run so the back office can warn the owner
+// Heartbeat: stamp the last completed run so the back office can warn the owner
 // if the daily cron ever stops (Health check + a dashboard banner read this).
 // Only stamp on a real cron invocation, not an admin's manual "run now" click.
 if ($isCron) {
-    try {
-        db()
-            ->prepare(
-                "INSERT INTO content (item_key, item_value) VALUES ('cron-last-run', ?)
-                       ON DUPLICATE KEY UPDATE item_value = VALUES(item_value), updated_at = CURRENT_TIMESTAMP",
-            )
-            ->execute([json_encode(gmdate('c'))]);
-    } catch (\Throwable $e) {
-        /* never fail the cron over the heartbeat */
-    }
+    // A missing stamp would let another scheduler repeat the work. Surface a
+    // failed write instead of telling the caller the run succeeded.
+    $finished = time();
+    content_set_scalar('cron-last-run', gmdate('c', $finished));
 
     // Rolling uptime record for the public /status page: one entry per UTC day —
     // 'ok' when every job ran clean, 'warn' when any failed. A day with NO entry
     // means the cron never ran (site or automation down) and /status shows it as
     // a gap; that absence is the signal, so only a real cron run writes here.
     try {
-        $day = gmdate('Y-m-d');
+        $day = gmdate('Y-m-d', $finished);
         $allOk = true;
         foreach ($results as $r) {
             if (empty($r['ok'])) {
@@ -203,7 +211,7 @@ if ($isCron) {
         log_activity(
             'system',
             'cron.run',
-            'Daily automation ran' . (count($sentBits) ? ' — sent ' . implode(', ', $sentBits) : ' (' . count($results) . ' jobs)'),
+            'Daily automation ran' . ($fallback ? ' via GitHub' : '') . (count($sentBits) ? ' — sent ' . implode(', ', $sentBits) : ' (' . count($results) . ' jobs)'),
             ['actor' => 'cron'],
         );
     } catch (\Throwable $e) {
@@ -274,6 +282,11 @@ if ($isCron) {
         } catch (\Throwable $e) {
         }
     }
+}
+
+// The public workflow log only needs counts. Job details stay on the host.
+if ($fallback) {
+    json_out(['ok' => true, 'ran' => count($results), 'failed' => count(array_filter($results, fn($r) => !$r['ok']))]);
 }
 
 json_out([
