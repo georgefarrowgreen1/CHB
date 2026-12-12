@@ -16,6 +16,13 @@
 #   that file exists the key is accepted unchecked, with a warning on every run.
 set -euo pipefail
 
+# In a multiline -e argument lftp can treat the quotes around a path as part
+# of the directory name and report a successful upload to the wrong place.
+if [[ "$1" == *$'\n'* || "$1" == *$'\r'* ]]; then
+    echo "::error::Separate lftp commands with semicolons on one line." >&2
+    exit 1
+fi
+
 : "${HOST:?HOST is not set}"
 : "${USERNAME:?USERNAME is not set}"
 : "${LFTP_PASSWORD:?LFTP_PASSWORD is not set}"
