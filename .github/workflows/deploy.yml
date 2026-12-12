@@ -86,16 +86,25 @@ jobs:
           # mirror -R pushes local to remote, dotfiles included. No --delete, so remote-only
           # files (photos, config.php) are kept. A fresh checkout gives every file a new
           # mtime, so the whole site goes up each time, each file by temp-name-and-rename.
-          # The host serves requests throughout the upload. Publish shared PHP helpers
-          # before db.php, then the routes that call them. Each mirror finishes before
-          # the next starts, even when files within a group transfer in parallel.
-          bash .github/scripts/sftp.sh "
-            mirror -R --verbose --no-perms --no-recursion --parallel=2 -I '*-lib.php' -I '*-store.php' -I 'shell-etag.php' -I 'cottage-ssr.php' -I 'hero-shell.php' ./deploy/ \"$REMOTE\"
-            mirror -R --verbose --no-perms --no-recursion -I 'db.php' ./deploy/ \"$REMOTE\"
-            mirror -R --verbose --no-perms --parallel=2 ./deploy/ \"$REMOTE\""
-          # Second pass: idempotent (mirror only sends what differs), so it is a no-op
-          # when the first pass was complete and repairs it when it was not.
-          bash .github/scripts/sftp.sh "mirror -R --no-perms ./deploy/ \"$REMOTE\""
+          # Live requests can arrive between files. The review and HTML helpers need
+          # stamps-lib.php and ssr-store.php before the rest of the libraries, db.php
+          # and finally the routes. Keep the lftp command on one line (see sftp.sh).
+          target="./deploy/ \"$REMOTE\""
+          mirror="mirror -R --verbose --no-perms --parallel=2"
+          upload="$mirror --no-recursion -I 'stamps-lib.php' -I 'ssr-store.php' $target"
+          upload+="; $mirror --no-recursion -I '*-lib.php' -I '*-store.php' -I 'shell-etag.php' -I 'cottage-ssr.php' -I 'hero-shell.php' $target"
+          upload+="; $mirror --no-recursion -I 'db.php' $target"
+          upload+="; $mirror $target"
+          bash .github/scripts/sftp.sh "$upload"
+          # A fresh connection repairs any missed transfers in the same dependency
+          # order. A complete first pass leaves this second one nothing to send.
+          echo "Checking for missed transfers."
+          bash .github/scripts/sftp.sh "$upload"
+          # Read back the marker independently from the configured web root.
+          if ! bash .github/scripts/sftp.sh "cat \"${REMOTE%/}/.deploy-commit\"" | cmp -s deploy/.deploy-commit -; then
+            echo "::error::The web root did not return the staged release marker."
+            exit 1
+          fi
           echo "Deploy complete."
 
       # Best-effort post-deploy hooks: apply any new DB migrations and ping the
