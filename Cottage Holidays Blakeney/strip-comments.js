@@ -211,7 +211,7 @@ function verifyCss(before, after, file) {
     return norm(before) === norm(after) ? null : `${file}: CSS content changed after stripping`;
 }
 
-const TARGETS = ['app.js', 'app.css', 'guest-app.js', 'guest-app.css', 'admin.js', 'admin.css'];
+const TARGETS = ['app.js', 'app.css', 'guest-app.js', 'guest-app.css', 'admin.js', 'admin-status.js', 'admin.css'];
 
 function main() {
     const args = process.argv.slice(2);

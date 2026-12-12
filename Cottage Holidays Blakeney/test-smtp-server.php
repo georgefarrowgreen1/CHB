@@ -23,6 +23,7 @@ if (!$srv) {
     fwrite(STDERR, "listen failed: $errstr\n");
     exit(1);
 }
+touch($logf . '.ready');
 $connSeen = 0;
 $rcptSeen = 0;
 $deadline = time() + 60; // auto-exit

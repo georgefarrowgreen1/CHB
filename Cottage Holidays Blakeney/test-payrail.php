@@ -290,6 +290,7 @@ chk('…and the client folds it into the total AND the paid figure',
 // re-sent confirmation for £750 handed over in cash read "Paid so far £700 ·
 // Balance remaining £50" about a settled stay. Same arithmetic as
 // damages_collected; JS mirror displayGrand (gated in smoke-test §9).
+$financeSrc = (string) file_get_contents(__DIR__ . '/booking-finance-lib.php');
 $bkW = (string) file_get_contents(__DIR__ . '/bookings.php');
 $cfW = (string) file_get_contents(__DIR__ . '/booking-confirm-lib.php'); // the confirmation's home
 chk('the confirmation credits a cash-collected deposit as paid',
@@ -327,12 +328,12 @@ chk('…and an unpaid booking still gets the date (this email lands before any a
 // Four links, each scanned because bookings.php is an endpoint (requiring it
 // exits) — and each break-tested by reverting the site, which fails exactly one.
 chk('reconcile_deposit adds the collected deposit on the full settlement only',
-    preg_match('/function reconcile_deposit\(\$status, \$total, \$currentDep, \$proposedDep, \$withDeposit = 0\.0\)[\s\S]{0,220}round\(\$total \+ max\(0\.0, \(float\) \$withDeposit\), 2\)/', $bkW) === 1);
+    preg_match('/function reconcile_deposit\(\$status, \$total, \$currentDep, \$proposedDep, \$withDeposit = 0\.0\)[\s\S]{0,220}round\(\$total \+ max\(0\.0, \(float\) \$withDeposit\), 2\)/', $financeSrc) === 1);
 chk('set_payment derives it from the booking, gated to the cash rail',
     preg_match('/\$withDep =\s*\n\s*!empty\(\$in\[.deposit_collected.\]\) && \(\$b\[.hold_status.\] \?\? .none.\) === .none./', $bkW) === 1
     && strpos($bkW, ", \$in['deposit'] ?? null, \$withDep)") !== false);
 chk('the reconciler leaves headroom for it — a card event must not erase the deposit',
-    preg_match('/\$cap =\s*\n\s*\(\$b\[.hold_status.\] \?\? .none.\) === .none.\s*\n\s*\? round\(\$total \+ max\(0\.0, \(float\) \(\$b\[.agreed_booking_fee.\] \?\? 0\)\), 2\)/', $bkW) === 1);
+    preg_match('/\$cap =\s*\n\s*\(\$b\[.hold_status.\] \?\? .none.\) === .none.\s*\n\s*\? round\(\$total \+ max\(0\.0, \(float\) \(\$b\[.agreed_booking_fee.\] \?\? 0\)\), 2\)/', $financeSrc) === 1);
 // THE LEDGER ROW SHOWS WHAT THE CARD TOOK. payments.amount is rental-only, so
 // the hub's charge row read "Deposit · £175.00" for a card that took £225
 // (screenshot-reported). The payments action flags the row hold_payment_id
@@ -503,16 +504,16 @@ chk('booking_ledger_net case-folds (the primitive every paid/refund calc builds 
     preg_match("/UPPER\(status\) IN \('COMPLETED','APPROVED'\)/", $dbS) === 1
     && preg_match("/UPPER\(status\) NOT IN \('FAILED','REJECTED'\)/", $dbS) === 1);
 chk('find_charge_for_refund case-folds',
-    preg_match("/kind IN \('deposit','balance'\) AND UPPER\(status\) IN \('COMPLETED','APPROVED'\)/", $bkS) === 1);
+    preg_match("/kind IN \('deposit','balance'\) AND UPPER\(status\) IN \('COMPLETED','APPROVED'\)/", $financeSrc) === 1);
 // The filter now lives ONCE, in damages_returned_map — bookings.php delegates to it.
 chk('the returned-so-far filter is stated once, case-folded',
     preg_match("/kind = 'damages_return' AND \(status IS NULL OR UPPER\(status\) NOT IN \('FAILED','REJECTED'\)\)/", $dbS) === 1);
 chk('damages_returned — the double-return guard — delegates to it',
-    preg_match('/function damages_returned\(\$bookingId\)\s*\{[^}]*damages_returned_map\(\[\(int\) \$bookingId\]\)/s', $bkS) === 1);
+    preg_match('/function damages_returned\(\$bookingId\)\s*\{[^}]*damages_returned_map\(\[\(int\) \$bookingId\]\)/s', $financeSrc) === 1);
 chk('the reconciler case-folds when picking rows to re-poll',
     preg_match("/UPPER\\(status\\) NOT IN \\('COMPLETED','FAILED','REJECTED','MANUAL'\\)/", $rcS) === 1);
 // And every writer normalises, so it cannot recur for new rows.
-chk('the ledger insert normalises', substr_count($bkS, 'payment_status_norm($status)') >= 2);
+chk('the ledger insert normalises', substr_count($financeSrc, 'payment_status_norm($status)') >= 2);
 chk('the reconciler normalises and validates', strpos($rcS, 'payment_status_known($status)') !== false && strpos($rcS, 'payment_status_norm($status)') !== false);
 chk('the webhook normalises both of its writes', substr_count($whS, 'payment_status_norm($status)') >= 2);
 // THE REFUND BRANCH was the unguarded one: it wrote `$refund['status'] ?? ''` straight

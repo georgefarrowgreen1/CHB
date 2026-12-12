@@ -648,7 +648,8 @@ it_check('...and changed nothing', (string) $rootDb->query("SELECT status FROM p
 // 106 and 107 sat unapplied while automatic collection returned a quiet
 // ok:false. Nothing anywhere said a migration was pending.
 echo "\n== 10d. Migrations run nightly ==\n";
-$cronSrc = (string) file_get_contents(__DIR__ . '/cron.php');
+$cronSrc = (string) file_get_contents(__DIR__ . '/jobs-lib.php');
+it_check('the dispatcher reads the same registry as Status', str_contains((string) file_get_contents(__DIR__ . '/cron.php'), '$jobs = daily_jobs();'));
 it_check('migrate.php is one of the daily jobs', strpos($cronSrc, "'migrate.php?cron=' =>") !== false);
 // Ordered first, because a job must never run against a schema it predates.
 it_check('...and runs BEFORE every other job',
@@ -7283,6 +7284,88 @@ $host92 = $get92('/cron.php?cron=header', $job92);
 it_check('§92 the later backup check and a late host run both skip the completed day',
     ($again92['skipped'] ?? '') === 'already-ran' && ($host92['json']['skipped'] ?? '') === 'already-ran'
     && @file($work . '/daily/runs', FILE_IGNORE_NEW_LINES) === $scripts92[1]);
+$attemptCount92 = (int) $rootDb->query("SELECT COUNT(*) FROM job_attempts WHERE duration_ms IS NOT NULL AND state='done'")->fetchColumn();
+it_check('§92 every scheduled job has a timed result', $attemptCount92 === count(daily_jobs()));
+// Simulate a process that stopped during collection, before reminders or backup.
+$rootDb->exec("DELETE FROM content WHERE item_key='cron-last-run'");
+$rootDb->exec("UPDATE job_attempts SET state='running', finished_at=NULL WHERE script='autopay-run.php'");
+$rootDb->exec("DELETE FROM job_attempts WHERE script IN ('payments-due.php','backup.php')");
+$resume92 = $run92();
+it_check('§92 no repeated jobs and no chaser after an uncertain charge, independent work continues',
+    ($resume92['failed'] ?? null) === 2 && @file($work . '/daily/runs', FILE_IGNORE_NEW_LINES) === array_merge($scripts92[1], ['backup.php'])
+    && $rootDb->query("SELECT state FROM job_attempts WHERE script='payments-due.php'")->fetchColumn() === 'blocked', json_encode($resume92));
+$backup92 = $mailProbe(<<<'PHP'
+require_once __DIR__ . '/backup-store.php';
+$dir = __DIR__ . '/test-snapshots';
+$before = db()->query("SELECT COUNT(*) FROM bookings")->fetchColumn();
+$b = chb_backup_write($dir);
+file_put_contents($dir . '/bad.part', gzencode("CREATE TABLE missing (id int);\nSET FOREIGN_KEY_CHECKS=1;\nSET SQL_MODE=@OLD_SQL_MODE;\n"));
+echo "\n" . json_encode(['checked' => !empty($b['restored']) && !empty($b['verify']['ok']),
+    'unchanged' => $before === db()->query("SELECT COUNT(*) FROM bookings")->fetchColumn(),
+    'bad' => chb_backup_verify($dir . '/bad.part')['ok'], 'latest' => chb_backup_latest($dir) === $b['file']]);
+PHP);
+it_check('§92 the saved snapshot restores in isolation and an invalid snapshot is rejected',
+    $backup92 === ['checked' => true, 'unchanged' => true, 'bad' => false, 'latest' => true], json_encode($backup92));
+// Restore the complete synthetic dump into an empty, disposable database.
+// Fresh connection, never USE or DROP the source schema on this handle.
+if (!empty($backup92['checked'])) {
+    $restore92 = $DB_NAME . '_restore_' . bin2hex(random_bytes(5));
+    $target92 = new PDO("mysql:host=$DB_HOST;port=$DB_PORT;charset=utf8mb4", $DB_USER, $DB_PASS, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    $target92->exec("CREATE DATABASE `$restore92` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+    try {
+        $target92->exec("USE `$restore92`");
+        $files92 = glob($work . '/test-snapshots/chb-backup-*.sql.gz');
+        $target92->exec(gzdecode(file_get_contents($files92[0])));
+        $tables92 = $rootDb->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
+        $restored92 = $target92->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
+        $bad92 = array_diff($tables92, $restored92);
+        foreach (array_intersect($tables92, $restored92) as $name92) {
+            $q92 = "SELECT COUNT(*) FROM `$name92`";
+            if ((int) $rootDb->query($q92)->fetchColumn() !== (int) $target92->query($q92)->fetchColumn()) {
+                $bad92[] = $name92;
+            }
+        }
+        it_check('§92 the complete dump rebuilds every table and its rows in an empty database', !$bad92 && count($tables92) > 20, implode(', ', $bad92));
+    } finally {
+        $target92->exec("DROP DATABASE `$restore92`");
+    }
+}
+
+
+// The external checker reports aggregate failures even after a recorded run.
+$health92 = $get92($daily92, $job92)['json'];
+it_check('§92 the heartbeat cannot hide a failed job or leak its details',
+    ($health92['completedToday'] ?? false) && ($health92['failed'] ?? 0) === 2 && !isset($health92['attempts']));
+$report92 = http($adm83, 'POST', '/diagnostics.php', ['action' => 'run'])['json']['insights']['automation'] ?? [];
+it_check('§92 owner Status reads the live registry and the timed results',
+    ($report92['jobs'] ?? 0) === count(daily_jobs()) && count($report92['attempts'] ?? []) === count(daily_jobs()));
+// A stable release takes precedence over filesystem stamps and invalidates on publish.
+file_put_contents($work . '/.deploy-commit', str_repeat('a', 40) . "\n");
+$fp92 = fn() => $mailProbe('echo "\n" . json_encode(["fp" => chb_payload_code_fp()]);')['fp'] ?? '';
+$a92 = $fp92();
+file_put_contents($work . '/it-changed.php', "<?php\n");
+$b92 = $fp92();
+file_put_contents($work . '/.deploy-commit', str_repeat('b', 40) . "\n");
+it_check('§92 the deploy marker alone invalidates published code', $a92 !== '' && $a92 === $b92 && $a92 !== $fp92());
+unlink($work . '/.deploy-commit');
+unlink($work . '/it-changed.php');
+// Simulate two slow reads in the disposable server, with no sleep in the suite.
+file_put_contents($work . '/it-budget.php', <<<'PHP'
+<?php
+$_SERVER['SCRIPT_FILENAME'] = __DIR__ . '/availability.php';
+$_SERVER['REQUEST_TIME_FLOAT'] = microtime(true) - 2;
+require __DIR__ . '/db.php';
+db()->query("SELECT 1");
+json_out(['ok' => true]);
+PHP);
+$rootDb->exec("DELETE FROM slow_endpoints WHERE route='availability.php'");
+$get92('/it-budget.php?test-note=discard');
+$get92('/it-budget.php?test-note=discard');
+$slow92 = $rootDb->query("SELECT * FROM slow_endpoints WHERE route='availability.php'")->fetch();
+it_check('§92 over-budget reads aggregate with no request or query content',
+    (int) ($slow92['breaches'] ?? 0) === 2 && (int) ($slow92['max_request_ms'] ?? 0) >= 2000 &&
+    !str_contains((string) json_encode($slow92), 'discard'), json_encode($slow92));
+unlink($work . '/it-budget.php');
 $rootDb->exec("DELETE FROM content WHERE item_key IN ('cron-auth','cron-last-run','uptime-history')");
 
 echo "\n== §93 the PHP the site runs on (PHP2Shell, 21/10/2026) ==\n";

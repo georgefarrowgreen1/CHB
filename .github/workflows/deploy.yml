@@ -31,10 +31,11 @@ permissions:
 
 concurrency:
   group: deploy-ionos
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       # Every action is pinned to a full commit, not a tag its publisher can move: this
@@ -42,6 +43,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Check required secrets are present
         env:
@@ -65,11 +67,12 @@ jobs:
           # typescript is what strip-comments.js --verify parses with. NOT `|| true`: an
           # unverified strip is the one outcome that step exists to prevent.
           npm install --no-audit --no-fund --prefer-offline typescript@5.6.3 > /dev/null
-          sudo apt-get install -y -qq brotli > /dev/null
+          sudo apt-get update -qq -o Acquire::Retries=3
+          sudo apt-get install -y -qq brotli lftp > /dev/null
           bash .github/scripts/stage-site.sh "Cottage Holidays Blakeney" deploy
           echo "Staged files:"; ls -la deploy
 
-      - name: Upload via SFTP (lftp mirror)
+      - name: Identify the current release
         env:
           HOST: ${{ secrets.IONOS_SFTP_HOST }}
           USERNAME: ${{ secrets.IONOS_SFTP_USER }}
@@ -77,54 +80,82 @@ jobs:
           PORT: ${{ secrets.IONOS_SFTP_PORT }}
           REMOTE: ${{ secrets.IONOS_REMOTE_PATH }}
         run: |
-          set -e
-          # Drop the flaky Microsoft/Azure apt repos (they intermittently serve an
-          # unsigned InRelease that fails apt-get update) — we only need lftp.
-          sudo rm -f /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*azure*.list 2>/dev/null || true
-          sudo apt-get update -qq -o Acquire::Retries=3 && sudo apt-get install -y lftp
+          set -euo pipefail
           REMOTE="${REMOTE:-/}"
-          # mirror -R pushes local to remote, dotfiles included. No --delete, so remote-only
-          # files (photos, config.php) are kept. A fresh checkout gives every file a new
-          # mtime, so the whole site goes up each time, each file by temp-name-and-rename.
-          # Live requests can arrive between files. The review and HTML helpers need
-          # stamps-lib.php and ssr-store.php before the rest of the libraries, db.php
-          # and finally the routes. Keep the lftp command on one line (see sftp.sh).
-          target="./deploy/ \"$REMOTE\""
-          mirror="mirror -R --verbose --no-perms --parallel=2"
-          upload="$mirror --no-recursion -I 'stamps-lib.php' -I 'ssr-store.php' $target"
-          upload+="; $mirror --no-recursion -I '*-lib.php' -I '*-store.php' -I 'shell-etag.php' -I 'cottage-ssr.php' -I 'hero-shell.php' $target"
-          upload+="; $mirror --no-recursion -I 'db.php' $target"
-          upload+="; $mirror $target"
-          bash .github/scripts/sftp.sh "$upload"
-          # A fresh connection repairs any missed transfers in the same dependency
-          # order. A complete first pass leaves this second one nothing to send.
-          echo "Checking for missed transfers."
-          bash .github/scripts/sftp.sh "$upload"
-          # Read back the marker independently from the configured web root.
-          if ! bash .github/scripts/sftp.sh "cat \"${REMOTE%/}/.deploy-commit\"" | cmp -s deploy/.deploy-commit -; then
-            echo "::error::The web root did not return the staged release marker."
-            exit 1
-          fi
-          echo "Deploy complete."
+          previous=$(bash .github/scripts/sftp.sh "cat \"${REMOTE%/}/.deploy-commit\"")
+          [[ "$previous" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$previous" HEAD
+          echo "PREVIOUS=$previous" >> "$GITHUB_ENV"
 
-      # Best-effort post-deploy hooks: apply any new DB migrations and ping the
-      # owner's devices that a new version is live. Both need the APP_SECRET repo
-      # secret (matching config.php). If it's unset, these are skipped — the
-      # deploy still succeeds. site-job.sh asks with the JOB KEY, never APP_SECRET.
-      - name: Post-deploy (migrate + notify owner)
-        if: ${{ success() }}
+      # Build both trees without host credentials, before the first upload.
+      - name: Prepare known rollback files
+        run: |
+          set -euo pipefail
+          mkdir rollback-src
+          git archive "$PREVIOUS" -- "Cottage Holidays Blakeney" | tar -xf - -C rollback-src
+          bash .github/scripts/stage-site.sh "rollback-src/Cottage Holidays Blakeney" rollback
+          printf '%s\n' "$PREVIOUS" > rollback/.deploy-commit
+          test -s rollback/index.html
+          test -s deploy/.deploy-commit
+
+      - name: Upload and verify files
+        id: upload
+        env:
+          HOST: ${{ secrets.IONOS_SFTP_HOST }}
+          USERNAME: ${{ secrets.IONOS_SFTP_USER }}
+          LFTP_PASSWORD: ${{ secrets.IONOS_SFTP_PASS }}
+          PORT: ${{ secrets.IONOS_SFTP_PORT }}
+          REMOTE: ${{ secrets.IONOS_REMOTE_PATH }}
+        run: bash .github/scripts/publish-site.sh deploy files
+
+      - name: Confirm migrations and public pages
         env:
           APP_SECRET: ${{ secrets.APP_SECRET }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
           SITE_URL: ${{ secrets.SITE_URL }}
         run: |
-          if [ -z "$APP_SECRET" ]; then echo "APP_SECRET not set — skipping migrate + release ping."; exit 0; fi
+          set -euo pipefail
           . .github/scripts/site-job.sh
-          echo "Applying migrations…"
-          job 60 "migrate.php?cron" || echo "migrate ping failed (non-fatal)"
-          echo "Recording the release in the activity log…"
-          job 30 "push.php?action=notify_release&cron" || echo "release log failed (non-fatal)"
-          echo "Sending any due enquiry follow-ups…"
-          job 30 "enquiry-nudge.php?cron" || echo "enquiry-nudge ping failed (non-fatal)"
-          echo "Owner weekly digest (only sends on a Monday, at most once/day)…"
-          job 30 "owner-digest.php?cron" || echo "owner-digest ping failed (non-fatal)"
+          [ -n "$KEY" ] || { echo "::error::No job key available for migrations."; exit 1; }
+          job 120 "migrate.php?cron" > /dev/null
+          jq -e '.ok == true and (.migrations | type == "array") and all(.migrations[]; .status != "ERROR")' "$RUNNER_TEMP/job.out" > /dev/null
+          echo "Database changes confirmed."
+          bash .github/scripts/release-smoke.sh deploy
+
+      - name: Publish release marker
+        env:
+          HOST: ${{ secrets.IONOS_SFTP_HOST }}
+          USERNAME: ${{ secrets.IONOS_SFTP_USER }}
+          LFTP_PASSWORD: ${{ secrets.IONOS_SFTP_PASS }}
+          PORT: ${{ secrets.IONOS_SFTP_PORT }}
+          REMOTE: ${{ secrets.IONOS_REMOTE_PATH }}
+        run: bash .github/scripts/publish-site.sh deploy marker
+
+      # Deploys only record a release. Guest mail and digests belong to cron.
+      - name: Record release in the site activity log
+        continue-on-error: true
+        env:
+          APP_SECRET: ${{ secrets.APP_SECRET }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          SITE_URL: ${{ secrets.SITE_URL }}
+        run: |
+          source .github/scripts/site-job.sh
+          job 30 "push.php?action=notify_release&cron" > /dev/null
+
+      # Roll back the application, never the database or owner-managed files.
+      # Migrations must stay compatible with the preceding release.
+      - name: Restore the previous release on failure
+        if: ${{ failure() && (steps.upload.outcome == 'success' || steps.upload.outcome == 'failure') }}
+        env:
+          HOST: ${{ secrets.IONOS_SFTP_HOST }}
+          USERNAME: ${{ secrets.IONOS_SFTP_USER }}
+          LFTP_PASSWORD: ${{ secrets.IONOS_SFTP_PASS }}
+          PORT: ${{ secrets.IONOS_SFTP_PORT }}
+          REMOTE: ${{ secrets.IONOS_REMOTE_PATH }}
+          SITE_URL: ${{ secrets.SITE_URL }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/publish-site.sh rollback files
+          bash .github/scripts/publish-site.sh rollback marker
+          bash .github/scripts/release-smoke.sh rollback
+          echo "Restored and verified $PREVIOUS"

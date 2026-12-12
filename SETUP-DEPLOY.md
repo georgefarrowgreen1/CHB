@@ -5,7 +5,11 @@ site to your IONOS web space over SFTP.** No more dragging files in File Manager
 
 The workflow uses `.github/scripts/stage-site.sh` to prepare the application. It renames `htaccess.txt` to `.htaccess` and excludes the local `config.php`, setup tools, tests and development files. SQL migrations are included for `migrate.php`.
 
-The site serves requests during an upload. The workflow sends shared PHP libraries first, then `db.php`, then mirrors the whole staged site. Keep shared helpers compatible with the previous routes during that window. A second full mirror retries any missing files. Neither pass deletes remote-only files such as uploaded photos.
+The site stays open during uploads. GitHub waits for an active upload to finish and builds the preceding release from the commit recorded on the host. Two ordered SFTP passes send dependencies first and the browser entry points last. Each file is renamed into place individually. Requests can see a mix of versions during the transfer, so keep shared helpers and database changes compatible with the preceding release.
+
+The workflow checks critical files against the build, verifies the migration report and makes read-only requests for the homepage, the pinned JavaScript, public data, a cottage with a usable slug and availability. Only then does it publish and read back `.deploy-commit`. The release log entry is best effort. Daily correspondence runs on the scheduler.
+
+If an upload, migration, public check or marker check fails, GitHub attempts to restore the previous application files and tests them. The run stays red so the failure is visible. Check the **Restore the previous release** step for confirmation. File rollback leaves the database, configuration, photos and remote-only files intact. Additive migrations and new files can remain after a rollback. If the host is unavailable the recovery attempt can also fail. Check the host before rerunning a failed deploy.
 
 ---
 
@@ -36,21 +40,16 @@ New repository secret.** Add each of these (the names must match exactly):
 | `IONOS_SFTP_PASS`   | your SFTP password                                |
 | `IONOS_REMOTE_PATH` | your web root, usually `/`                         |
 | `IONOS_SFTP_PORT`   | *(optional)* `22` — omit to use the default       |
+| `APP_SECRET` | Site application secret used to derive the job key when no separate key is configured |
+| `SITE_URL` | Optional site origin, defaults to the live CHB domain |
 | `CRON_SECRET`       | *(optional)* only if config.php sets `CRON_SECRET`; the same value |
 
 Secrets are encrypted by GitHub. They are never shown in logs and are not visible
 to me or anyone browsing the repo.
 
-### 3. Get the workflow onto `main`
-The workflow only runs from the default branch, so merge the branch it was added on
-into `main` (open a PR from `claude/codebase-visibility-hmc5bc` → `main` and merge).
+### 3. Verify a release
 
-### 4. Test it
-- Go to the **Actions** tab → **Deploy to IONOS** → **Run workflow** to trigger a
-  manual run, or just push any change to `main`.
-- Watch the run. A green tick means the files uploaded. Load your site to confirm.
-
-From then on: **deploying = merging to `main`.**
+The workflow targets `main`. Select **Actions → Deploy to IONOS → Run workflow** on that branch for a manual release. A green run confirms the public checks and published marker. The current installation requires a deployed marker naming a commit in the branch history. If that marker is missing, verify the web root and recover the last known release ID before publishing.
 
 ---
 
@@ -70,33 +69,26 @@ Check the CHB activity log for individual failures before intervening.
 A completed run with a failing job is recorded as a warning and the workflow
 doesn't submit the whole batch again.
 
-## Database migrations (migrate.php)
+In **Manage → Status → Automation**, check the most recent attempt for each job. The start time, duration and result stay in the database for 90 days. A resumed day skips claimed work. An interrupted collection can have taken payment, so reconcile it before sending a reminder. A definite migration failure or an explicitly safe backup failure can retry once in the dispatcher. Both daily checks flag failed jobs, including failures in a run that recorded a heartbeat.
 
-The deploy uploads files, but it can't change your **database** schema. When a
-change needs new tables/columns, run the migration tool once after deploying:
+## Backup recovery
 
-- **Visit** `https://<yoursite>/migrate.php` while logged in as admin, **or** set up
-  a cron job at `https://<yoursite>/migrate.php?cron=JOB_KEY` (the job key from the
-  daily jobs' address Manage → Status shows; never `APP_SECRET`, which the server
-  would write into its access log). The daily `cron.php` job already runs it.
-- It applies any `migration-*.sql` not yet run, records them in a
-  `schema_migrations` table, and is safe to re-run (already-applied changes are
-  skipped).
-- **First time only**, if you've already imported those migrations by hand in
-  phpMyAdmin, visit `https://<yoursite>/migrate.php?baseline=1` (as admin) once to
-  mark them all as applied without re-running them.
+The first scheduled run each ISO week checks a consistent database snapshot. It verifies the saved bytes and tests restoring bookings, guests, properties and payments into temporary tables scoped to that connection. Missing temporary-table permission leaves the snapshot available and the restore check unconfirmed. The integration suite separately restores a full synthetic dump into a disposable database and compares every table's row count.
 
-The `.sql` files are shipped to the server for this tool, but they can't be
-downloaded — `.htaccess` denies serving `*.sql`.
+Status distinguishes a verified snapshot from a successful restore check and an encrypted copy accepted by the mail service. Acceptance cannot prove inbox delivery. Keep the passphrase separately. Check the backup inbox and download the uploads archive separately. A failed uploads archive can retry without sending the database copy again. The daily workflow flags a missing or stale confirmation after the first recorded backup check.
+
+## Database migrations
+
+Each deploy and the daily scheduler run `migrate.php`. The tool records applied files in `schema_migrations` and skips them on later runs. Review a failed migration in the activity log and correct it in a new compatible release. Avoid a manual rerun while a migration may still be running.
+
+## Performance
+
+Status summarises slow requests over seven UTC dates. Thresholds are 500 ms for public data, 800 ms for the public bootstrap and page routes using the shared database connection, and 1,500 ms for selected back-office endpoints. An individual database statement reaching 250 ms also counts. Only aggregate counts and maximum times by route are stored for 30 days.
 
 ## Notes & troubleshooting
 
 - **First-ever deploy to a brand-new server:** upload `config.php` once by hand
-  (the workflow intentionally never touches it), then run the workflow for the rest.
+  and install a known build made by `stage-site.sh` including its `.deploy-commit` marker. Later releases can then roll back to that version.
 - **Auth failed:** re-check the host (the SFTP host, not the DB host) and that the
   password has no stray spaces. Reset the SFTP password in IONOS if unsure.
 - **Files upload to the wrong place:** adjust `IONOS_REMOTE_PATH`.
-- **Want to deploy from a different branch:** change `branches: [ main ]` in
-  `.github/workflows/deploy.yml`.
-- **IONOS only offers FTP/FTPS on your plan, not SFTP:** tell me and I'll switch
-  the upload step to FTPS.

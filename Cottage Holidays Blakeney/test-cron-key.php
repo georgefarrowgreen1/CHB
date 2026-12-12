@@ -150,6 +150,10 @@ $success = '{"ok":true,"ran":15,"failed":0,"private":"private-test-body"}';
 ckc(array_slice($daily([$due], true), 0, 3) === [0, 1, 0], 'check-only does not start a missed run');
 ckc(array_slice($daily([$complete]), 0, 3) === [0, 1, 0], 'the backup leaves a completed day alone');
 ckc(array_slice($daily(['{}']), 0, 3) === [1, 1, 0], 'an unreadable heartbeat cannot start a run');
+foreach (['"failed":1', '"restored":false', '"offsite":false'] as $problem) {
+    ckc(array_slice($daily(['{"ok":true,"completedToday":true,' . $problem . '}']), 0, 3) === [1, 1, 0],
+        'the workflow flags ' . $problem . ' without repeating the daily run');
+}
 $recovered = $daily([$due, $success, $complete]);
 ckc(array_slice($recovered, 0, 3) === [0, 3, 1] && !str_contains($recovered[3], 'private-test-body'), 'one recovery verifies completion and keeps the response private');
 ckc(array_slice($daily([$due, '{"ok":true,"ran":15,"failed":1}']), 0, 3) === [1, 2, 1], 'a failed child job fails the workflow even with HTTP 200');

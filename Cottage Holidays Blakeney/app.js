@@ -7,7 +7,7 @@
 // the window properties when the bundle loads. Deploy checklist: bump ADMIN_V
 // whenever admin.js changes (it is the ?v= cache-buster).
 // ============================================================
-const ADMIN_BUNDLE_V = 810;
+const ADMIN_BUNDLE_V = 811;
 // admin.css is the owner-only stylesheet, split out of app.css so guests never
 // download it. Injected here (not a static <link>) and version-stamped on its
 // own — bump when admin.css changes. Kept OUT of the sw.js CORE precache.
@@ -9984,6 +9984,7 @@ let __contentLoaded = false;
 // Load shared content (text edits, image swaps, galleries) from the backend
 // and apply it, so every visitor sees the owner's edits — not just the editor.
 async function loadContent(pre) {
+    publicParts.content = '';
     try {
         // `pre` = this endpoint's payload already fetched via bootstrap.php.
         const res = pre || (await apiGet('content.php'));
@@ -9993,6 +9994,15 @@ async function loadContent(pre) {
         return;
     } // keep last-good content on a transient failure (e.g. background poll)
 
+    applyCottageContent();
+    // Apply text + image overrides to anything currently on the page
+    applyContentOverrides(document);
+    if (pre) publicParts.content = JSON.stringify(pre);
+}
+
+// Rates and content can arrive in either order when one part falls back
+// to its own endpoint. Whichever finishes last reapplies the saved rules.
+function applyCottageContent() {
     // Merge per-property gallery image lists into propertyContent
     Object.keys(propertyContent).forEach((propKey) => {
         const imgs = siteContent['images-' + propKey];
@@ -10027,9 +10037,6 @@ async function loadContent(pre) {
             if (r.gapFitDays != null) target.gapFitDays = Math.max(0, parseInt(r.gapFitDays, 10) || 0);
         }
     });
-
-    // Apply text + image overrides to anything currently on the page
-    applyContentOverrides(document);
 }
 
 // Apply stored text/image content to elements within a root node.
@@ -10141,55 +10148,77 @@ async function fetchBootstrap() {
         return null;
     }
 }
-// NB skipping the whole tick on an unchanged bootstrap is DELIBERATELY not done:
-// loadRates() fires the ?all=1 availability fetch, and availability changes when
-// someone BOOKS, which does not move the bootstrap payload — so it would freeze
-// the chips and calendars this tick exists to keep truthful, to save ~5ms.
+// Only remember successful applications. Availability is a separate snapshot:
+// a booking never needs to change the rates, reviews or content payload.
+const publicParts = { rates: '', content: '', reviews: '' };
+let lastPublicDay = '';
+let publicMisses = 0;
+let lastPublicActivity = Date.now();
 async function liveUpdateTick() {
-    if (isAuthenticated) return; // admin logged in — leave their data alone
-    if (document.hidden) return; // tab not visible — save bandwidth
-    if (liveUpdateBusy) return; // don't overlap a slow tick
+    if (isAuthenticated || document.hidden || liveUpdateBusy) return;
     liveUpdateBusy = true;
     try {
-        // One round-trip instead of three; each loader still falls back to its
-        // own endpoint if the combined payload is missing its part.
         const boot = await fetchBootstrap();
-        await Promise.all([
-            loadRates(boot && boot.rates).catch(() => {}),
-            loadContent(boot && boot.content).catch(() => {}),
-            loadPublicReviews(boot && boot.reviews).catch(() => {}),
+        if (isAuthenticated || document.hidden) return;
+        const changed = (key) => !boot?.[key] || publicParts[key] !== JSON.stringify(boot[key]);
+        const rates = changed('rates');
+        // loadRates rebuilds propertyRates, including default booking rules.
+        const content = rates || changed('content');
+        const reviews = changed('reviews');
+        const day = todayDashed();
+        const prices = rates || content || day !== lastPublicDay;
+        publicMisses = boot ? 0 : Math.min(3, publicMisses + 1);
+        await Promise.allSettled([
+            rates ? loadRates(boot?.rates) : loadPublicAvailability(),
+            content && loadContent(boot?.content),
+            reviews && loadPublicReviews(boot?.reviews),
         ]);
-        // Re-render the same public bits the initial boot does (data-only loaders
-        // above don't touch the DOM themselves), so changes show up live.
-        try {
-            renderCardPrices();
-        } catch (e) {}
-
-        try {
-            renderReviews();
-        } catch (e) {}
-        try {
-            updatePropPriceHeading();
-        } catch (e) {}
-        try {
-            if (document.getElementById('enq-price-box')) updateEnquiryPrice();
-        } catch (e) {}
-        // Already fresh: loadRates() ends in loadPublicAvailability(), whose ?all=1
-        // payload fills propertyAvailability and repaints both surfaces. This used
-        // to refetch one of those cottages — 4 requests a minute, now 2.
-        try {
-            if (activeFrontProperty) renderPropReviews(activeFrontProperty);
-        } catch (e) {}
-        try {
-            chatFabRefresh(); // a no-op while this device's copy is fresh
-        } catch (e) {}
+        if (isAuthenticated) return;
+        if (prices) {
+            try { renderCardPrices(); } catch (e) {}
+            try { updatePropPriceHeading(); } catch (e) {}
+            try {
+                if (document.getElementById('enq-price-box')) updateEnquiryPrice();
+            } catch (e) {}
+            lastPublicDay = day;
+        }
+        if (reviews || content) {
+            try { renderReviews(); } catch (e) {}
+            try { if (activeFrontProperty) renderPropReviews(activeFrontProperty); } catch (e) {}
+        }
+        try { chatFabRefresh(); } catch (e) {}
     } finally {
         liveUpdateBusy = false;
     }
 }
+function publicRefreshDelay() {
+    const idle = !activeFrontProperty && Date.now() - lastPublicActivity > 120000;
+    return LIVE_UPDATE_MS * Math.max(idle ? 4 : 1, 2 ** publicMisses);
+}
 function startLiveUpdates() {
     if (liveUpdateTimer) return;
-    liveUpdateTimer = setInterval(liveUpdateTick, LIVE_UPDATE_MS);
+    lastPublicDay = todayDashed();
+    const schedule = () => {
+        clearTimeout(liveUpdateTimer);
+        liveUpdateTimer = setTimeout(async () => {
+            try { await liveUpdateTick(); } finally { schedule(); }
+        }, publicRefreshDelay());
+    };
+    schedule();
+    const active = () => {
+        const idle = Date.now() - lastPublicActivity > 120000;
+        lastPublicActivity = Date.now();
+        if (idle) {
+            liveUpdateTick();
+            schedule();
+        }
+    };
+    ['pointerdown', 'keydown', 'scroll'].forEach((type) => document.addEventListener(type, active, { passive: true }));
+    window.addEventListener('online', () => {
+        publicMisses = 0;
+        liveUpdateTick();
+        schedule();
+    });
     // The public tick already refreshes every calendar. Owners skip the tick
     // but still need fresh availability after leaving the tab open for a while.
     let hiddenAt = 0;
@@ -10198,6 +10227,8 @@ function startLiveUpdates() {
             hiddenAt = Date.now();
             return;
         }
+        lastPublicActivity = Date.now();
+        schedule();
         if (!isAuthenticated) liveUpdateTick();
         else if (hiddenAt && Date.now() - hiddenAt > 10 * 60 * 1000) loadPublicAvailability();
         hiddenAt = 0;
@@ -11495,11 +11526,15 @@ function cottageSleepsLabel(k) {
     return 'Sleeps ' + (o.maxTotal || o.maxAdults || 2);
 }
 
+// Server rules govern both quote surfaces. The offline copy is tested against PHP.
+let quoteRules = {"includedAdults":2,"discountCap":90,"weekendDays":"5,6","shortStayMax":2};
 async function loadRates(pre) {
+    publicParts.rates = publicParts.content = '';
     try {
         // `pre` = this endpoint's payload already fetched via bootstrap.php.
         const res = pre || (await apiGet('rates.php'));
         const properties = res.properties;
+        if (res.quoteRules) quoteRules = { ...quoteRules, ...res.quoteRules };
         // Seasonal rates per property (may be absent if migration not run)
         propertySeasons = res.seasons || {};
         // The opt-in box used to show unconditionally, so with Twilio
@@ -11556,11 +11591,11 @@ async function loadRates(pre) {
                 // PHP engine honours (weekend_pct_for_night). `|| '5,6'` turned '' into
                 // the Fri/Sat default, so a cottage with an uplift but no weekend days
                 // over-quoted every Fri/Sat night vs what the server snapshots/charges.
-                weekendDays: p.weekend_days != null ? String(p.weekend_days) : '5,6',
+                weekendDays: p.weekend_days != null ? String(p.weekend_days) : quoteRules.weekendDays,
                 lastminPct: parseFloat(p.lastmin_pct) || 0,
                 lastminDays: parseInt(p.lastmin_days) || 0,
                 shortFee: parseFloat(p.short_fee) || 0,
-                shortMax: p.short_max != null ? parseInt(p.short_max, 10) || 2 : 2,
+                shortMax: p.short_max != null ? parseInt(p.short_max, 10) : quoteRules.shortStayMax,
                 address: p.address || '',
                 // Booking rules aren't stored in the rates table; carry the
                 // defaults here so loadContent can layer any saved overrides on top.
@@ -11594,6 +11629,7 @@ async function loadRates(pre) {
             COTTAGE_SLUGS[k] = slug;
             SLUG_TO_KEY[slug] = k;
         });
+        if (__contentLoaded) applyCottageContent();
         try {
             injectPropColors();
         } catch (e) {}
@@ -11613,6 +11649,7 @@ async function loadRates(pre) {
         try {
             renderGuestWords();
         } catch (e) {}
+        if (pre) publicParts.rates = JSON.stringify(pre);
     } catch (e) {
         /* keep defaults if the API is unavailable */
     } finally {
@@ -11650,7 +11687,7 @@ function weekendPctFor(dateStr, r) {
     // "no weekend days" and must NOT fall back to the default, or JS would apply
     // an uplift PHP doesn't (price_breakdown / weekend_pct_for_night). Keep both
     // engines identical here; the parity tests cover the empty-string case.
-    const raw = r && r.weekendDays != null ? String(r.weekendDays) : '5,6';
+    const raw = r && r.weekendDays != null ? String(r.weekendDays) : quoteRules.weekendDays;
     const days = raw
         .split(',')
         .map((s) => parseInt(s, 10))
@@ -11676,12 +11713,12 @@ function lastMinuteFactor(checkIn, today, pct, days) {
         (new Date(checkIn + 'T00:00:00Z').getTime() - new Date(today + 'T00:00:00Z').getTime()) / 86400000,
     );
     if (lead < 0 || lead > days) return 1;
-    return 1 - Math.min(90, pct) / 100; // never discount more than 90%
+    return 1 - Math.min(quoteRules.discountCap, pct) / 100; // never discount more than 90%
 }
 // The short-stay charge for a stay of `nights` (pricing.php short_stay_charge).
 function shortStayCharge(r, nights) {
     const fee = Math.max(0, parseFloat(r && r.shortFee) || 0);
-    const max = r && r.shortMax != null && r.shortMax !== '' ? parseInt(r.shortMax, 10) : 2;
+    const max = r && r.shortMax != null && r.shortMax !== '' ? parseInt(r.shortMax, 10) : quoteRules.shortStayMax;
     return fee > 0 && nights > 0 && nights <= max ? fee * nights : 0;
 }
 function priceBreakdown(propKey, adults, children, checkIn, checkOut, depositOverride, today) {
@@ -11694,7 +11731,7 @@ function priceBreakdown(propKey, adults, children, checkIn, checkOut, depositOve
             transactionPct: 0,
         };
     const nights = nightsBetween(checkIn, checkOut);
-    const extraAdults = Math.max(0, (adults || 0) - 2);
+    const extraAdults = Math.max(0, (adults || 0) - quoteRules.includedAdults);
     const extrasPerNight = extraAdults * r.extraAdultRate + (children || 0) * r.childRate;
     const seasons = propertySeasons[propKey] || [];
     // Sum night-by-night — each night's couple rate can differ by season.
@@ -14765,6 +14802,7 @@ let publicGuestReviews = []; // approved guest-submitted reviews
 /** @type {any} */
 let __revSum = null;
 async function loadPublicReviews(pre) {
+    publicParts.reviews = '';
     try {
         // `pre` = this endpoint's payload already fetched via bootstrap.php.
         const res = pre || (await apiGet('reviews.php'));
@@ -14775,6 +14813,7 @@ async function loadPublicReviews(pre) {
             __revSum = null;
             publicGuestReviews = Array.isArray(res.reviews) ? res.reviews : [];
         }
+        if (pre) publicParts.reviews = JSON.stringify(pre);
     } catch (e) {
         /* keep last-good reviews on a transient failure */
     }
@@ -22312,7 +22351,7 @@ const CHB_SK_CARD = '<div class="card glass-panel sk-card"><div class="skeleton 
 // the file short, the footer keeps showing "—" instead of this number.
 // Bump the value whenever a new version is shipped.
 (function () {
-    const BUILD = 'chbarch261212r2';
+    const BUILD = 'chbarch261212r3';
     /** @type {any} */ (window).__BUILD = BUILD; // exposed so the version watcher can detect new releases
     const el = document.getElementById('build-stamp');
     if (el) el.textContent = BUILD;

@@ -46,7 +46,7 @@ jobs:
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.4'
-          extensions: mbstring, pdo_mysql, mysqli, gd, curl
+          extensions: mbstring, pdo_mysql, mysqli, gd, curl, zip
           coverage: none
 
       - name: PHP syntax check (php -l on every .php)
@@ -486,7 +486,7 @@ jobs:
             RANGE=""   # started by hand: no diff to judge, so everything runs
           fi
           CHANGED=$( [ -n "$RANGE" ] && git diff --name-only $RANGE 2>/dev/null || echo __DIFF_FAILED__)
-          if [ "$CHANGED" = "__DIFF_FAILED__" ] || echo "$CHANGED" | grep -qE 'index\.html|admin-views\.html|app\.(css|js)|admin\.(js|css)|guest-app\.(js|css)|sw\.js|manifest\.json|home\.php|cottage\.php|experiences-page\.php|status\.(php|js)|e2e-test\.js|ui-tests?\.js|ui-test-.*\.js|layout-test\.js|a11y-(test\.js|budget\.json)|\.github/workflows/ci\.yml'; then
+          if [ "$CHANGED" = "__DIFF_FAILED__" ] || echo "$CHANGED" | grep -qE '(^|/)(index\.html|admin-status\.js|admin-views\.html|app\.(css|js)|admin\.(js|css)|guest-app\.(js|css)|sw\.js|manifest\.json|home\.php|cottage\.php|experiences-page\.php|status\.(php|js)|e2e-test\.js|ui-tests?\.js|ui-test-.*\.js|layout-test\.js|a11y-(test\.js|budget\.json)|\.github/workflows/ci\.yml)$'; then
             echo "run=true" >> "$GITHUB_OUTPUT"; echo "Frontend touched → running browser tests."
           else
             echo "run=false" >> "$GITHUB_OUTPUT"; echo "No frontend changes → skipping browser tests (fast green)."
@@ -613,7 +613,7 @@ jobs:
             RANGE=""   # started by hand: no diff to judge, so everything runs
           fi
           CHANGED=$( [ -n "$RANGE" ] && git diff --name-only $RANGE 2>/dev/null || echo __DIFF_FAILED__)
-          if [ "$CHANGED" = "__DIFF_FAILED__" ] || echo "$CHANGED" | grep -qE 'index\.html|admin-views\.html|app\.(css|js)|admin\.(js|css)|guest-app\.(js|css)|sw\.js|manifest\.json|home\.php|cottage\.php|experiences-page\.php|status\.(php|js)|e2e-test\.js|ui-tests?\.js|ui-test-.*\.js|layout-test\.js|a11y-(test\.js|budget\.json)|\.github/workflows/ci\.yml'; then
+          if [ "$CHANGED" = "__DIFF_FAILED__" ] || echo "$CHANGED" | grep -qE '(^|/)(index\.html|admin-status\.js|admin-views\.html|app\.(css|js)|admin\.(js|css)|guest-app\.(js|css)|sw\.js|manifest\.json|home\.php|cottage\.php|experiences-page\.php|status\.(php|js)|e2e-test\.js|ui-tests?\.js|ui-test-.*\.js|layout-test\.js|a11y-(test\.js|budget\.json)|\.github/workflows/ci\.yml)$'; then
             echo "run=true" >> "$GITHUB_OUTPUT"; echo "Frontend touched → running layout gate."
           else
             echo "run=false" >> "$GITHUB_OUTPUT"; echo "No frontend changes → skipping layout gate (fast green)."

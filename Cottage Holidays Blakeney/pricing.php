@@ -4,6 +4,15 @@
 //  Mirrors the front-end couple-based model.
 // ============================================================
 
+// Published with rates for both guest and owner quotes. Offline clients
+// keep defaults, checked against these values by the pricing suite.
+const QUOTE_RULES = [
+    'includedAdults' => 2,
+    'discountCap' => 90,
+    'weekendDays' => '5,6',
+    'shortStayMax' => 2,
+];
+
 function nights_between($checkIn, $checkOut)
 {
     $a = strtotime($checkIn);
@@ -51,7 +60,7 @@ function weekend_pct_for_night($date, $rate)
     if ($pct <= 0) {
         return 0.0;
     }
-    $days = array_map('intval', array_filter(explode(',', (string) ($rate['weekend_days'] ?? '5,6')), 'strlen'));
+    $days = array_map('intval', array_filter(explode(',', (string) ($rate['weekend_days'] ?? QUOTE_RULES['weekendDays'])), 'strlen'));
     return in_array((int) date('w', strtotime($date)), $days, true) ? $pct : 0.0;
 }
 
@@ -80,7 +89,7 @@ function last_minute_factor($checkIn, $today, $pct, $days)
     if ($lead < 0 || $lead > $days) {
         return 1.0;
     }
-    return 1 - min(90.0, $pct) / 100; // never discount more than 90%
+    return 1 - min(QUOTE_RULES['discountCap'], $pct) / 100; // never discount more than 90%
 }
 
 // Round to 2dp EXACTLY like the JS engine's Math.round(x*100)/100, on EVERY PHP
@@ -112,7 +121,7 @@ function money_pct($total, $pct)
 function short_stay_charge($rate, $nights)
 {
     $fee = max(0.0, (float) ($rate['short_fee'] ?? 0));
-    $max = (int) ($rate['short_max'] ?? 2);
+    $max = (int) ($rate['short_max'] ?? QUOTE_RULES['shortStayMax']);
     return $fee > 0 && $nights > 0 && $nights <= $max ? $fee * $nights : 0.0;
 }
 
@@ -127,7 +136,7 @@ function price_breakdown($rate, $adults, $children, $checkIn, $checkOut, $deposi
 {
     $today = $today ?: date('Y-m-d');
     $nights = nights_between($checkIn, $checkOut);
-    $extraAdults = max(0, (int) $adults - 2);
+    $extraAdults = max(0, (int) $adults - QUOTE_RULES['includedAdults']);
     $extrasPerNight = $extraAdults * (float) $rate['extra_adult_rate'] + (int) $children * (float) $rate['child_rate'];
     if ($seasons === null) {
         $seasons = get_seasons($rate['prop_key'] ?? '');

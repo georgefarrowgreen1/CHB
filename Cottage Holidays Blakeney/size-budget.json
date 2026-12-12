@@ -6,7 +6,8 @@
  "app.js": 205600,
  "guest-app.css": 3600,
  "guest-app.js": 3400,
- "admin.js": 477300,
+ "admin.js": 469500,
+ "admin-status.js": 9700,
  "admin.css": 69200,
  "sw.js": 6420
 }

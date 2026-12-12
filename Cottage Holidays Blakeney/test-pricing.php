@@ -201,7 +201,8 @@ chk('booking_price: no snapshot and no rate → null', booking_price(null, $bLiv
 // or, if the new call genuinely is a guarded legacy fallback, re-audit the file
 // and update the expected count here in the same PR.
 $allowedDirectCalls = [
-    'bookings.php' => 1, // snapshot_fields() (the hold-request initiator, and its fallback, are retired — no caller)
+    'bookings.php' => 0,
+    'booking-finance-lib.php' => 1, // snapshot_fields() (the hold-request initiator, and its fallback, are retired — no caller)
     'booking-confirm-lib.php' => 1, // the confirmation-email fallback (moved out of bookings.php so approval shares it)
     'pay.php' => 0, // NONE left. The TOTAL's fallback moved inside
     // booking_amount_due (stage-1: one ask derivation, not two copies), and the
@@ -221,6 +222,8 @@ foreach ($allowedDirectCalls as $file => $expected) {
     );
 }
 // The owner email composer must price bookings through booking_price().
+preg_match('/let quoteRules = (\{[^;]+\});/', (string) file_get_contents(__DIR__ . '/app.js'), $offline);
+chk('offline quote defaults match the public pricing rules', json_decode($offline[1] ?? '', true) === QUOTE_RULES);
 $bkSrc = (string) file_get_contents(__DIR__ . '/bookings.php');
 chk(
     'guard: bookings.php email composer routes through booking_price() (preview + send)',

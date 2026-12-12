@@ -680,6 +680,35 @@ const d = require('./ui-test-lib').d; // the harness's day (today, UK)
         }));
         ok(filled.keys.includes('21a') && filled.ranges === 1,
             `…and propertyAvailability is filled from it (${JSON.stringify(filled)})`);
+        const parts = await p.evaluate(async () => {
+            const originals = [window.loadRates, window.loadContent, window.loadPublicReviews, window.fetchBootstrap];
+            const boot = await fetchBootstrap();
+            const calls = [];
+            for (const [i, name] of ['loadRates', 'loadContent', 'loadPublicReviews'].entries()) {
+                window[name] = (...args) => { calls.push(name); return originals[i](...args); };
+            }
+            try {
+                window.fetchBootstrap = async () => boot;
+                await liveUpdateTick();
+                const unchanged = calls.splice(0);
+                boot.reviews = { reviews: [] };
+                await liveUpdateTick();
+                const reviewsOnly = calls.splice(0);
+                boot.rates.properties[0].couple_rate = 135;
+                await liveUpdateTick();
+                const rates = calls.splice(0);
+                // The separate rates API can finish after saved cottage rules.
+                await loadContent({ content: { 'rules-21a': { minNights: 4 } } });
+                await loadRates(boot.rates);
+                return { unchanged, reviewsOnly, rates, min: propertyRates['21a'].minNights };
+            } finally {
+                [window.loadRates, window.loadContent, window.loadPublicReviews, window.fetchBootstrap] = originals;
+            }
+        });
+        ok(!parts.unchanged.length && parts.reviewsOnly.join() === 'loadPublicReviews'
+            && parts.rates.join() === 'loadRates,loadContent', 'only changed data and dependent cottage rules are reapplied');
+        ok(parts.min === 4, 'a late rates response keeps the published minimum stay');
+        await p.waitForFunction(() => !availabilityBatch);
         hits.length = 0;
         await p.evaluate(() => Promise.all([loadPublicAvailability(), loadPublicAvailability(), loadAvailability('21a')]));
         ok(hits.join() === 'all', 'overlapping search and calendar reads share the same request');

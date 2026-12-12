@@ -43,3 +43,83 @@ function cron_result_ok(int $status, $body): array
     }
     return ['ok' => true, 'note' => ''];
 }
+
+// The daily jobs, in order. Each is a relative URL; the job key travels in a header.
+function daily_jobs(): array
+{
+    return [
+        // FIRST, ALWAYS. migrate.php has always been a scheduled job — it just
+        // was never in this list, so a schema change waited for the owner to
+        // remember a button in Manage. Everything the deploy shipped that needs a
+        // new column silently no-ops until then (measured: migrations 106 and 107
+        // sat unapplied while automatic collection returned a quiet ok:false), and
+        // nothing anywhere told them a migration was pending.
+        //
+        // Safe to run nightly by construction: the files are idempotent
+        // (CREATE TABLE IF NOT EXISTS, guarded ADD COLUMN — migrate.php treats a
+        // duplicate-column error as already-applied) and the ledger records what has
+        // been applied, so a second run is a no-op. Ordered ahead of every other job
+        // for the obvious reason: a job must never run against a schema it predates.
+        'migrate.php?cron=' => 'Apply any pending database updates',
+        'ical-import.php?cron=' => 'Airbnb/Vrbo calendar sync (avoid double-bookings)',
+        'conflict-audit.php?cron=' => 'Double-booking safety check',
+        'self-repair.php?cron=' => 'Self-repair (state checks & safe fixes)',
+        'watchers-run.php?cron=' => 'Standing queries the owner set (watchers)',
+        'pre-arrival.php?cron=' => 'Pre-arrival & review emails',
+        // Collect BEFORE chasing: the other order emails a guest asking for money
+        // that is taken ten seconds later.
+        'autopay-run.php?cron=' => 'Automatic balance collections (where the guest agreed)',
+        'payments-due.php?cron=' => 'Balance requests, chasers & deposit recovery',
+        'enquiry-nudge.php?cron=' => 'Enquiry follow-ups',
+        'anniversary-nudge.php?cron=' => 'Anniversary re-invites (past guests)',
+        'direct-followup.php?cron=' => 'Book-direct re-invites (external reviewers)',
+        'mailbox-read.php?cron=' => 'Reply-by-email: pull emailed replies',
+        'owner-digest.php?cron=' => 'Owner weekly digest (Mondays)',
+        'weekly-analytics.php?cron=' => 'Weekly analytics digest (Sundays)',
+        'backup.php?cron=' => 'Weekly database backup (Mondays)',
+    ];
+}
+
+// Financial and messaging work with no definitive result requires review.
+// Only the backup endpoint knows whether a retry is safe for delivery.
+function job_retryable(string $script, int $status, $body): bool
+{
+    if ($status < 500 || $status >= 600) {
+        return false;
+    }
+    return $script === 'migrate.php' || ($script === 'backup.php' && is_array($body) && ($body['retryable'] ?? null) === true);
+}
+
+function job_outcome(string $script, int $status, $body, $raw): array
+{
+    $verdict = cron_result_ok($status, $body);
+    $ok = $verdict['ok'];
+    $note = $verdict['note'];
+    if (!$status || $status === 408 || $status === 504) {
+        return ['uncertain', 'No confirmed response'];
+    }
+    if (!$ok) {
+        return ['failed', $note ?: 'HTTP ' . $status];
+    }
+    if (!is_array($body)) {
+        return $script === 'ical-import.php' && str_starts_with((string) $raw, 'Synced')
+            ? ['done', ''] : ['uncertain', 'Unexpected response'];
+    }
+    if (!empty($body['busy'])) {
+        return ['uncertain', 'Another run is still in progress'];
+    }
+    if ($script === 'autopay-run.php' && !empty($body['truncated'])) {
+        return ['uncertain', 'Not all due collections could be checked'];
+    }
+    if ($script === 'autopay-run.php' && !empty($body['unknown'])) {
+        return ['uncertain', 'Check payment outcomes before chasing balances'];
+    }
+    if ($script === 'backup.php' && ($body['verified'] ?? true) === false) {
+        return ['failed', 'Backup verification failed'];
+    }
+    if (($body['ok'] ?? true) === false || !empty($body['off']) || !empty($body['mail_off']) ||
+        ($body['ran'] ?? true) === false || (!empty($body['skipped']) && is_string($body['skipped']))) {
+        return ['skipped', ''];
+    }
+    return ['done', ''];
+}

@@ -78,8 +78,8 @@ if (changed.has('app.js')) {
 }
 // admin-views.html (the back-office markup) rides admin.js's stamp — admin.js
 // renders into that markup, so they must always ship as one version.
-if (changed.has('admin.js') || changed.has('admin-views.html')) {
-    const which = [changed.has('admin.js') && 'admin.js', changed.has('admin-views.html') && 'admin-views.html'].filter(Boolean).join(' + ');
+if (changed.has('admin.js') || changed.has('admin-status.js') || changed.has('admin-views.html')) {
+    const which = [changed.has('admin-status.js') && 'admin-status.js', changed.has('admin.js') && 'admin.js', changed.has('admin-views.html') && 'admin-views.html'].filter(Boolean).join(' + ');
     rule(`${which} changed → ADMIN_BUNDLE_V bumped`, grab(baseApp, /const ADMIN_BUNDLE_V = (\d+);/) !== grab(headApp, /const ADMIN_BUNDLE_V = (\d+);/), 'ADMIN_BUNDLE_V (top of app.js) is unchanged');
 }
 if (changed.has('admin.css')) {

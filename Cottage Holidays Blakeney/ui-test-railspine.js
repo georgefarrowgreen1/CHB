@@ -370,7 +370,14 @@ const ok = (b, m) => { console.log(`  ${b ? '✓' : '✗'} ${m}`); if (!b) fails
     await page.setViewportSize({ width: 1920, height: 950 });
     await page.waitForTimeout(500);
     await page.evaluate(async () => { await openAccounts(); });
-    await page.waitForTimeout(700);
+    // Wait for the page entrance to settle. A fixed delay sometimes caught
+    // the column still translated when several browser suites shared a CPU.
+    await page.waitForFunction(() => {
+        const column = document.querySelector('main.container.page-view.active');
+        const rail = document.getElementById('admin-rail');
+        return column && rail && [column, rail].every((el) =>
+            el.getAnimations().every((a) => a.playState !== 'running' || a.effect?.getTiming().iterations === Infinity));
+    }, null, { timeout: 5000 });
     const wide = await page.evaluate(() => {
         const r = document.getElementById('admin-rail');
         const m = document.querySelector('main.container.page-view.active');

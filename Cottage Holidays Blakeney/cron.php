@@ -63,38 +63,10 @@ $keyInAddress = false;
 @set_time_limit(0);
 @ignore_user_abort(true);
 
-// The daily jobs, in order. Each is a relative URL; the job key travels in a header.
-$jobs = [
-    // FIRST, ALWAYS. migrate.php has always been a scheduled job — it just
-    // was never in this list, so a schema change waited for the owner to
-    // remember a button in Manage. Everything the deploy shipped that needs a
-    // new column silently no-ops until then (measured: migrations 106 and 107
-    // sat unapplied while automatic collection returned a quiet ok:false), and
-    // nothing anywhere told them a migration was pending.
-    //
-    // Safe to run nightly by construction: the files are idempotent
-    // (CREATE TABLE IF NOT EXISTS, guarded ADD COLUMN — migrate.php treats a
-    // duplicate-column error as already-applied) and the ledger records what has
-    // been applied, so a second run is a no-op. Ordered ahead of every other job
-    // for the obvious reason: a job must never run against a schema it predates.
-    'migrate.php?cron=' => 'Apply any pending database updates',
-    'ical-import.php?cron=' => 'Airbnb/Vrbo calendar sync (avoid double-bookings)',
-    'conflict-audit.php?cron=' => 'Double-booking safety check',
-    'self-repair.php?cron=' => 'Self-repair (state checks & safe fixes)',
-    'watchers-run.php?cron=' => 'Standing queries the owner set (watchers)',
-    'pre-arrival.php?cron=' => 'Pre-arrival & review emails',
-    // Collect BEFORE chasing: the other order emails a guest asking for money
-    // that is taken ten seconds later.
-    'autopay-run.php?cron=' => 'Automatic balance collections (where the guest agreed)',
-    'payments-due.php?cron=' => 'Balance requests, chasers & deposit recovery',
-    'enquiry-nudge.php?cron=' => 'Enquiry follow-ups',
-    'anniversary-nudge.php?cron=' => 'Anniversary re-invites (past guests)',
-    'direct-followup.php?cron=' => 'Book-direct re-invites (external reviewers)',
-    'mailbox-read.php?cron=' => 'Reply-by-email: pull emailed replies',
-    'owner-digest.php?cron=' => 'Owner weekly digest (Mondays)',
-    'weekly-analytics.php?cron=' => 'Weekly analytics digest (Sundays)',
-    'backup.php?cron=' => 'Weekly database backup (Mondays)',
-];
+$jobs = daily_jobs();
+require_once __DIR__ . '/jobs-store.php';
+$jobDay = gmdate('Y-m-d');
+$origin = !$isCron ? 'owner' : ($fallback ? 'github' : 'host');
 
 $askJob = function (string $path, bool $inAddress) use ($base, $jobKey): array {
     $req = cron_job_request($base, $path, $jobKey, $inAddress);
@@ -118,29 +90,72 @@ $askJob = function (string $path, bool $inAddress) use ($base, $jobKey): array {
     return [$raw, $status, $err];
 };
 
-$results = [];
-foreach ($jobs as $path => $label) {
-    [$raw, $status, $err] = $askJob($path, $keyInAddress);
-    if (!$keyInAddress && cron_job_refused($status)) {
-        $keyInAddress = true;
-        log_activity('system', 'cron.key_in_address', 'The host did not pass the job key\'s header on, so the daily jobs carried it in their address', ['severity' => 'info', 'actor' => 'cron', 'entity' => 'cron']);
-        [$raw, $status, $err] = $askJob($path, true);
+$prior = [];
+$bootstrapLedger = false;
+try {
+    if ($isCron) {
+        $prior = daily_attempts(db(), $jobDay);
     }
-
-    $body = $raw ? json_decode($raw, true) : null;
-    // A 2xx IS NOT ALWAYS SUCCESS (cron_result_ok): a failed migration, or a job that
-    // answers {ok:false, error} because it could not do its work.
-    $verdict = cron_result_ok($status, $body);
-    $ok = $verdict['ok'];
-    $note = $verdict['note'];
-    $results[] = [
-        'job' => $label,
-        'script' => strtok($path, '?'),
-        'status' => $status,
-        'ok' => $ok,
-        'note' => $note,
-        'result' => is_array($body) ? $body : ($err ?: substr((string) $raw, 0, 200)),
-    ];
+} catch (PDOException $e) {
+    // The very first migration creates this table. No later job may run
+    // without a durable claim.
+    if ((int) ($e->errorInfo[1] ?? 0) !== 1146) {
+        throw $e;
+    }
+    $bootstrapLedger = true;
+}
+$results = [];
+$collectionOk = false;
+foreach ($jobs as $path => $label) {
+    $script = explode('?', $path)[0];
+    $old = $prior[$script] ?? null;
+    $row = ['job' => $label, 'script' => $script];
+    if ($old && ($script !== 'migrate.php' || $old['state'] === 'done')) {
+        $ok = in_array($old['state'], ['done', 'skipped'], true);
+        $results[] = $row + ['status' => (int) $old['http_code'], 'ok' => $ok,
+            'note' => $ok ? '' : 'Previous attempt needs review', 'result' => ['skipped' => 'previous-attempt']];
+    } elseif ($script === 'payments-due.php' && !$collectionOk) {
+        // An unconfirmed collection must be reconciled before reminders go out.
+        $id = job_claim(db(), $jobDay, $script, $origin);
+        job_finish(db(), $id, 'blocked', 0, 0);
+        $ok = false;
+        $results[] = $row + ['status' => 0, 'ok' => false, 'note' => 'Check the collection first', 'result' => null];
+    } else {
+        for ($attempt = 1; ; $attempt++) {
+            $id = $bootstrapLedger ? null : job_claim(db(), $jobDay, $script, $origin);
+            $start = hrtime(true);
+            [$raw, $status, $err] = $askJob($path, $keyInAddress);
+            if (!$keyInAddress && cron_job_refused($status)) {
+                $keyInAddress = true;
+                log_activity('system', 'cron.key_in_address', 'The host did not pass the job header on', ['severity' => 'info', 'actor' => 'cron', 'entity' => 'cron']);
+                [$raw, $status, $err] = $askJob($path, true);
+            }
+            $body = $raw ? json_decode($raw, true) : null;
+            [$state, $note] = job_outcome($script, $status, $body, $raw);
+            $elapsed = (int) round((hrtime(true) - $start) / 1000000);
+            if ($id === null) {
+                $id = job_claim(db(), $jobDay, $script, $origin);
+                $bootstrapLedger = false;
+            }
+            job_finish(db(), $id, $state, $status, $elapsed);
+            $ok = in_array($state, ['done', 'skipped'], true);
+            if ($ok || $attempt >= 2 || $state !== 'failed' || !job_retryable($script, $status, $body)) {
+                break;
+            }
+            usleep(500000);
+        }
+        $results[] = $row + [
+            'status' => $status, 'ok' => $ok, 'note' => $note,
+            'result' => is_array($body) ? $body : ($err ?: substr((string) $raw, 0, 200)),
+        ];
+    }
+    if ($script === 'autopay-run.php') {
+        $collectionOk = $ok;
+    }
+    if ($script === 'migrate.php' && !$ok) {
+        log_activity('system', 'cron.job_fail', 'Database updates failed. Daily jobs paused.', ['severity' => 'action', 'entity' => 'cron']);
+        json_out(['ok' => false, 'error' => 'Migration did not complete'], 503);
+    }
 }
 
 // Surface any automation job that failed so it shows in the "Needs attention"
@@ -215,6 +230,11 @@ if ($isCron) {
             ['actor' => 'cron'],
         );
     } catch (\Throwable $e) {
+    }
+    try {
+        db()->exec('DELETE FROM job_attempts WHERE run_day < UTC_DATE() - INTERVAL 90 DAY');
+        db()->exec('DELETE FROM slow_endpoints WHERE day_utc < UTC_DATE() - INTERVAL 30 DAY');
+    } catch (Throwable $e) {
     }
     // THE LOG KEEPS ITS HISTORY BY AGE, NOT BY COUNT. "Keep the newest 5,000 rows"
     // let anyone erase it: the public report endpoints add rows, and enough of them
