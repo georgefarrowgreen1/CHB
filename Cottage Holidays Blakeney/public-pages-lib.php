@@ -23,7 +23,7 @@ function public_pages_excerpt(string $text): string
     if (preg_match('/^(.{1,180}[.!?])(?: |$)/u', $text, $m)) {
         return $m[1];
     }
-    return (string) preg_replace('/^(\S.{0,159}\S)\s.+$/u', '$1…', $text);
+    return seo_excerpt($text, 162);
 }
 
 // Use a whole sentence or a short amenity label, preserving qualifications
@@ -73,20 +73,9 @@ function public_pages_catalogue(): array
     ];
     $content = [];
     try {
-        if (!is_file(__DIR__ . '/config.php')) {
-            throw new RuntimeException('No site configuration');
-        }
-        require_once __DIR__ . '/config.php';
-        $pdo = new PDO('mysql:host=' . DB_HOST . ';dbname=' . DB_NAME . ';charset=' . DB_CHARSET, DB_USER, DB_PASS, [
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            PDO::ATTR_TIMEOUT => 3,
-        ]);
-        $rows = $pdo->query(
-            'SELECT prop_key, slug, name, couple_rate, max_adults, max_total FROM properties
-             WHERE archived_at IS NULL AND unlisted = 0 ORDER BY sort_order, name',
-        )->fetchAll();
-
+        require_once __DIR__ . '/ssr-store.php';
+        $pdo = ssr_connection();
+        $rows = ssr_listings($pdo);
         $keys = ['hero-bg'];
         foreach ($rows as $row) {
             $key = $row['prop_key'];
@@ -104,13 +93,7 @@ function public_pages_catalogue(): array
                 $card['img'],
             );
         }
-        $placeholders = implode(',', array_fill(0, count($keys), '?'));
-        $query = $pdo->prepare("SELECT item_key, item_value FROM content WHERE item_key IN ($placeholders)");
-        $query->execute($keys);
-        foreach ($query->fetchAll() as $row) {
-            $decoded = json_decode((string) $row['item_value'], true);
-            $content[$row['item_key']] = json_last_error() === JSON_ERROR_NONE ? $decoded : $row['item_value'];
-        }
+        $content = ssr_read_content($pdo, $keys);
     } catch (Throwable $e) {
         // Keep the names if the property query worked, even if content did not.
     }

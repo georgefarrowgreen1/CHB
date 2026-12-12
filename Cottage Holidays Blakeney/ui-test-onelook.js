@@ -760,8 +760,12 @@ async function open(browser, base, width) {
     for (let i = 0; i < 6 && !(m && m.found && m.text && !/…$/.test(m.text)); i++) {
       await page.evaluate(`(async () => { ${go} })()`);
       await page.waitForTimeout(500);
-      m = await page.evaluate(() => {
+      m = await page.evaluate(async () => {
         const v = document.querySelector('.page-view.active');
+        // A view still scaling into place skews its children's measured height.
+        // Wait for the actual transition before comparing the rendered pills.
+        const transitions = v.getAnimations().filter((a) => a.effect?.getComputedTiming().endTime < Infinity);
+        await Promise.allSettled(transitions.map((a) => a.finished));
         const p = [...v.querySelectorAll('.head-pill')].find((e) => e.getClientRects().length);
         if (!p) return { found: false };
         const row = p.closest('.dashboard-header, .settings-panel-head');

@@ -51,7 +51,9 @@ function request_is_https()
 
 // ---- Session cookie. The Secure flag must match the real scheme, or the browser
 //      silently drops the cookie and logins won't "stick". ----
-if (session_status() === PHP_SESSION_NONE) {
+// CLI tools can load the data helpers after printing progress. At that point
+// PHP cannot start a cookie session. HTTP requests still initialise it here.
+if (session_status() === PHP_SESSION_NONE && !headers_sent()) {
     $secure = request_is_https();
     // "Stay logged in" — keep the owner AND guests signed in across app/browser
     // closes, spells of inactivity, and site updates. Without this the cookie was a
@@ -111,7 +113,7 @@ if (session_status() === PHP_SESSION_NONE) {
     }
 }
 // ---- CORS (only needed if API is on a different origin) ----
-if (ALLOWED_ORIGIN !== '') {
+if (!headers_sent() && ALLOWED_ORIGIN !== '') {
     header('Access-Control-Allow-Origin: ' . ALLOWED_ORIGIN);
     header('Access-Control-Allow-Credentials: true');
     header('Access-Control-Allow-Headers: Content-Type, X-CSRF-Token');
@@ -122,7 +124,9 @@ if (ALLOWED_ORIGIN !== '') {
     }
 }
 
-header('Content-Type: application/json; charset=utf-8');
+if (!headers_sent()) {
+    header('Content-Type: application/json; charset=utf-8');
+}
 
 // A signed-in person's session is checked against their row once per request, so
 // one removed, or signed out everywhere by a password reset, is out on their next
@@ -731,6 +735,54 @@ function json_out($data, $code = 200)
     echo $json;
     exit();
 }
+
+// Public polling responses must have stable bytes, without json_out's clock.
+// An owner can receive unpublished data on the same URL. Never store that copy.
+function json_revalidate(array $payload): void
+{
+    require_once __DIR__ . '/shell-etag.php';
+    $body = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    if ($body === false) {
+        json_out(['error' => 'Response encoding error'], 500);
+    }
+    header('Content-Type: application/json; charset=utf-8');
+    if (!empty($_SESSION['admin_id'])) {
+        header('Cache-Control: no-store, private');
+    } else {
+        $etag = '"' . md5($body) . '"';
+        header_remove('Pragma');
+        header_remove('Expires');
+        header('Cache-Control: no-cache, private');
+        header('ETag: ' . $etag);
+        header('Vary: Accept-Encoding');
+        if (shell_etag_matches((string) ($_SERVER['HTTP_IF_NONE_MATCH'] ?? ''), $etag)) {
+            http_response_code(304);
+            exit();
+        }
+    }
+    echo $body;
+    exit();
+}
+
+// Both bootstraps omit a failed part so each loader can fall back to its own
+// endpoint. Log the route and helper so partial deployments are diagnosable.
+function bootstrap_reader(string $file): Closure
+{
+    $route = basename($file, '.php');
+    return static function (string $fn) use ($file, $route) {
+        try {
+            if (!function_exists($fn)) {
+                chb_log_server_error('Missing payload helper', "$route: $fn() is not defined — is the deploy complete?", $file, 0);
+                return null;
+            }
+            return $fn();
+        } catch (\Throwable $e) {
+            chb_log_server_error('Payload error', "$route: $fn() failed — " . $e->getMessage(), $e->getFile(), $e->getLine());
+            return null;
+        }
+    };
+}
+
 // AN UNCHANGED ANSWER IS NOT SENT AGAIN. A caller that already holds a part names it
 // with the hash this gave it last time, and a part that hashes the same comes back as
 // {"same": true}: the caller keeps what it has. Nothing is kept on the server and
@@ -890,19 +942,6 @@ function held_list(array $answer, string $field, ?string $idKey, $haveRaw): arra
 // no fingerprint: the part is built, as before.
 const PAYLOAD_FP_TABLES = ['bookings', 'payments', 'properties', 'guest_registrations', 'guest_ratings', 'guests'];
 const PAYLOAD_FP_CONTENT = ['square-deposit-pct'];
-// The deployed code: each PHP file's name, time and size, once a request.
-function payload_code_fp(): string
-{
-    static $fp = null;
-    if ($fp === null) {
-        $code = [];
-        foreach (glob(__DIR__ . '/*.php') ?: [] as $f) {
-            $code[] = basename($f) . ':' . (int) @filemtime($f) . ':' . (int) @filesize($f);
-        }
-        $fp = md5(implode('|', $code));
-    }
-    return $fp;
-}
 function payload_bookings_fingerprint(?int $now = null): string
 {
     try {
@@ -919,7 +958,7 @@ function payload_bookings_fingerprint(?int $now = null): string
         $s = db()->prepare('SELECT item_key, item_value FROM content WHERE item_key IN (' . implode(',', array_fill(0, count(PAYLOAD_FP_CONTENT), '?')) . ') ORDER BY item_key');
         $s->execute(PAYLOAD_FP_CONTENT);
         $settings = $s->fetchAll(PDO::FETCH_KEY_PAIR);
-        $json = json_encode([payload_code_fp(), date('Y-m-d H', $now ?? time()), site_base_url(), $sums, $settings]);
+        $json = json_encode([chb_payload_code_fp(), date('Y-m-d H', $now ?? time()), site_base_url(), $sums, $settings]);
         return $json === false ? '' : substr(hash('sha256', $json), 0, 32);
     } catch (\Throwable $e) {
         return '';
@@ -966,7 +1005,7 @@ function held_fp(string $part, array $tables, array $extra = []): string
     if ($s === null) {
         return '';
     }
-    $json = json_encode([$part, payload_code_fp(), date('Y-m-d H'), site_base_url(), $s, $extra]);
+    $json = json_encode([$part, chb_payload_code_fp(), date('Y-m-d H'), site_base_url(), $s, $extra]);
     return $json === false ? '' : substr(hash('sha256', $json), 0, 32);
 }
 // Whether a kept answer is checked against a fresh build: the integration harness sets

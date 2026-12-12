@@ -253,7 +253,9 @@ function ssr_home(string $html, array $d): string
     $grids = false;
 
     if ($live) {
-        $props = is_array($rv['props'] ?? null) ? $rv['props'] : [];
+        // reviews_summary returns a JSON object so even the empty map is {}.
+        // Read its keys for first paint, before the script has decoded it.
+        $props = (array) ($rv['props'] ?? []);
         $home = '';
         $all = '';
         $foot = '';

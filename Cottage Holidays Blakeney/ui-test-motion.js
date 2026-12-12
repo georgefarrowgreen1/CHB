@@ -24,7 +24,7 @@ const { boot, ok } = require('./ui-test-lib');
     const page = t.page;
     page.on('pageerror', (e) => { console.log('  PAGEERR:', e.message); fails++; });
     await page.goto(t.base + '/index.html', { waitUntil: 'domcontentloaded' });
-    await page.waitForTimeout(1200);
+    await page.locator('#loading-overlay').waitFor({ state: 'hidden', timeout: 20000 });
     // The stylesheet sets scroll-behavior: smooth, so scrollTo() ANIMATES and a
     // short wait would sample mid-flight. Pin it to instant for measurement only.
     await page.addStyleTag({ content: 'html { scroll-behavior: auto !important; }' });
@@ -245,7 +245,7 @@ const { boot, ok } = require('./ui-test-lib');
     const rm = await t.browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
     await rm.addInitScript(() => { if (navigator.serviceWorker) navigator.serviceWorker.register = () => new Promise(() => {}); });
     await rm.goto(t.base + '/index.html', { waitUntil: 'domcontentloaded' });
-    await rm.waitForTimeout(1200);
+    await rm.locator('#loading-overlay').waitFor({ state: 'hidden', timeout: 20000 });
     await rm.addStyleTag({ content: 'html { scroll-behavior: auto !important; }' });
     const red = await rm.evaluate(async () => {
         const el = document.querySelector('#guest-dock-slot .guest-dock-indicator');

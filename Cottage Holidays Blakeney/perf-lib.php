@@ -306,7 +306,9 @@ function perf_status(): ?array
 {
     try {
         $cols = implode(', ', array_keys(PERF_METRICS));
-        $rows = db()->query("SELECT kind, device, $cols FROM perf_samples WHERE created_at >= NOW() - INTERVAL 7 DAY")->fetchAll(PDO::FETCH_ASSOC);
+        // With a month retained, MariaDB otherwise scans the entire table
+        // for this rolling week. The index is part of the original table.
+        $rows = db()->query("SELECT kind, device, $cols FROM perf_samples FORCE INDEX (idx_perf_created) WHERE created_at >= NOW() - INTERVAL 7 DAY")->fetchAll(PDO::FETCH_ASSOC);
         $days = db()->query('SELECT day, grp, metric, n, p75 FROM perf_day WHERE day >= CURDATE() - INTERVAL ' . PERF_TRACE_DAYS . ' DAY AND day < CURDATE() ORDER BY day')->fetchAll(PDO::FETCH_ASSOC);
         $first = db()->query('SELECT MIN(day) FROM perf_day')->fetchColumn();
     } catch (\Throwable $e) {

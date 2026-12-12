@@ -12,7 +12,6 @@
 // ============================================================
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/mailer.php';
-require_once __DIR__ . '/shell-etag.php';
 require_once __DIR__ . '/reviews-lib.php';
 
 // THE REVIEWS A VISITOR IS SENT ARE THE ONES THE PAGE SHOWS (see CLAUDE.md). Every review
@@ -53,26 +52,11 @@ function reviews_public_payload()
 // check that finds it current reads no review at all. Under CHB_PAYLOAD_FP_STRICT (the
 // integration harness) every check builds, and a kept copy that differs is refused, so
 // every section that reads the reviews after a change tests the fingerprint.
-const REVIEWS_STAMPS = ['direct_leads', 'guest_reviews', 'guests'];
-// The figures as kept (JSON in the content table) read back as they were built: the
-// per-cottage map decodes as an array, and an empty one would go out as [] where a build
-// sends {}.
-function reviews_kept_body(array $body): array
-{
-    $body['props'] = (object) ($body['props'] ?? []);
-    return $body;
-}
 function reviews_summary_held(): array
 {
     $curated = reviews_curated_list();
-    $fp = held_fp('reviews', REVIEWS_STAMPS, [payload_hash($curated)]);
-    $kept = null;
-    if ($fp !== '') {
-        $m = content_json('reviews-memo', []);
-        if (is_array($m) && ($m['fp'] ?? '') === $fp && is_array($m['body'] ?? null)) {
-            $kept = reviews_kept_body($m['body']);
-        }
-    }
+    $fp = reviews_fingerprint(held_stamps(REVIEW_SUMMARY_TABLES), $curated);
+    $kept = reviews_cached_summary($fp, content_json('reviews-memo', []));
     $strict = chb_fp_strict();
     if ($kept !== null && !$strict) {
         return $kept;
@@ -104,18 +88,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     if (!empty($_GET['all'])) {
         // Every review, for "Read all". Public data in a public order; revalidated, and
         // answered 304 when the visitor already has it.
-        $body = (string) json_encode(['v' => 2, 'list' => reviews_all()], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
-        $etag = '"' . substr(md5($body), 0, 20) . '"';
-        header('Cache-Control: no-cache, private');
-        header('ETag: ' . $etag);
-        header('Vary: Accept-Encoding');
-        if (shell_etag_matches((string) ($_SERVER['HTTP_IF_NONE_MATCH'] ?? ''), $etag)) {
-            http_response_code(304);
-            exit();
-        }
-        header('Content-Type: application/json; charset=utf-8');
-        echo $body;
-        exit();
+        json_revalidate(['v' => 2, 'list' => reviews_all()]);
     }
     json_out(reviews_public_payload());
 }

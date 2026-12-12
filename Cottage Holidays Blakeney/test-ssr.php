@@ -17,6 +17,7 @@ require_once __DIR__ . '/ssr-lib.php';
 require_once __DIR__ . '/reviews-lib.php';
 require_once __DIR__ . '/hero-shell.php';
 require_once __DIR__ . '/cottage-ssr.php';
+require_once __DIR__ . '/public-pages-lib.php';
 require_once __DIR__ . '/db.php'; // the content-key classifiers (§5), before any output: it sets headers
 
 $pass = 0;
@@ -220,6 +221,24 @@ ssc('the document contains one rental and a breadcrumb through the comparison pa
     && json_decode($ld[1], true) === $same['schema']
     && $graph[2]['itemListElement'][1]['item'] === SEO_ORIGIN . '/cottages'
     && !str_contains($ld[1], '</script>'));
+
+ssc('a short location without punctuation keeps its final word', public_pages_excerpt('Blakeney, North Norfolk') === 'Blakeney, North Norfolk');
+$stamps = array_fill_keys(REVIEW_SUMMARY_TABLES, 0);
+$fp = reviews_fingerprint($stamps, []);
+$memo = ['fp' => $fp, 'body' => json_decode((string) json_encode(reviews_summary([])), true)];
+ssc('a matching saved review summary reads back exactly', json_encode(reviews_cached_summary($fp, $memo)) === json_encode(reviews_summary([])));
+$real = reviews_summary([['prop' => '21a', 'stars' => 5, 'text' => 'A beautiful stay']]);
+$saved = reviews_cached_summary($fp, ['fp' => $fp, 'body' => json_decode((string) json_encode($real), true)]);
+foreach (['fresh' => $real, 'cached' => $saved] as $kind => $summary) {
+    $firstPaint = ssr_home($shell, ['content' => $content, 'props' => $props, 'reviews' => $summary]);
+    ssc("the $kind review object renders before JavaScript", str_contains($firstPaint, 'id="home-card-rating-21a">' . ssr_rating_html([1, 5])));
+}
+ssc('a changed owner review invalidates the HTML figures', reviews_cached_summary(reviews_fingerprint($stamps, [['text' => 'Lovely!']]), $memo) === null);
+$stamps['guest_reviews']++;
+ssc('a new approval invalidates the HTML figures', reviews_cached_summary(reviews_fingerprint($stamps, []), $memo) === null);
+$memo['body']['list'] = 'damaged';
+ssc('a malformed saved summary falls back to a fresh read', reviews_cached_summary($fp, $memo) === null);
+ssc('unreadable stamps can never accept a memo', reviews_cached_summary(reviews_fingerprint(null, []), ['fp' => '']) === null);
 
 echo "\n== Summary ==\n";
 if ($fail) {

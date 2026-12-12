@@ -1904,14 +1904,16 @@ stamps-lib.php; db.php `held_fp`, `held_stamps`, `json_out_held_fp`, `content_pr
   suite found it at once (a session minted for guest 0, a duplicate key on guest 0). `ChbPDO::lastInsertId()` answers
   the id as it stood before the first stamp, until the next real statement, so it reads exactly as it would with no
   stamp at all. Nothing in the app reads `ROW_COUNT()` or `FOUND_ROWS()`, which a stamp would also move.
-- **A READ'S FINGERPRINT** (`held_fp`): its tables' stamps, the deployed code (`payload_code_fp`, once a request), the
+- **A READ'S FINGERPRINT** (`held_fp`): its tables' stamps, the deployed code (`chb_payload_code_fp`, once a request), the
   hour and the site's address. `json_out_held_fp` reads the stamps and the remembered answers (`payload-memo`) in ONE
   query and answers "same" with nothing built when the page names the hash that fingerprint produced. Every build
   checks it, as the owner boot's does: a remembered fingerprint that comes back with a different answer missed a
   change, which is logged, and refused (500 `fp_stale`) under `CHB_PAYLOAD_FP_STRICT` (the integration harness).
   `payload_memo_put` saves under `content_locked`, because the Inbox asks for three lists at once.
 - **A VISITOR'S REVIEW FIGURES ARE KEPT** (`reviews-memo` {fp, body}, internal and server-only) and ride the visitor's
-  one content read, so a kept answer reads no review at all. `reviews_kept_body` reads it back as built (the
+  one content read. The homepage reads the same memo alongside its hero and public card fields. Both routes use
+  the same review stamps, curated reviews, code fingerprint and UTC hour. A miss on home.php reads the approved
+  rows directly. Only the JSON route saves a replacement. `reviews_cached_summary` restores the JSON shape (the
   per-cottage map decodes as an array, and an empty one would go out as `[]` where a build sends `{}`).
 - **The owner's boot reads its settings in one query** (`content_prefetch` names a dozen keys: each cottage's calendar
   state, the payout cache, the mailbox's new list, the duties dismissed, the Inbox's record…), and the enquiries list

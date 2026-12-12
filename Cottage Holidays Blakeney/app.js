@@ -11,7 +11,7 @@ const ADMIN_BUNDLE_V = 810;
 // admin.css is the owner-only stylesheet, split out of app.css so guests never
 // download it. Injected here (not a static <link>) and version-stamped on its
 // own — bump when admin.css changes. Kept OUT of the sw.js CORE precache.
-const ADMIN_CSS_V = 421;
+const ADMIN_CSS_V = 422;
 function ensureAdminCss() {
     if (document.getElementById('admin-css')) return Promise.resolve();
     return new Promise((resolve) => {
@@ -10190,9 +10190,17 @@ async function liveUpdateTick() {
 function startLiveUpdates() {
     if (liveUpdateTimer) return;
     liveUpdateTimer = setInterval(liveUpdateTick, LIVE_UPDATE_MS);
-    // Refresh promptly when the tab is brought back to the foreground.
+    // The public tick already refreshes every calendar. Owners skip the tick
+    // but still need fresh availability after leaving the tab open for a while.
+    let hiddenAt = 0;
     document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) liveUpdateTick();
+        if (document.hidden) {
+            hiddenAt = Date.now();
+            return;
+        }
+        if (!isAuthenticated) liveUpdateTick();
+        else if (hiddenAt && Date.now() - hiddenAt > 10 * 60 * 1000) loadPublicAvailability();
+        hiddenAt = 0;
     });
 }
 
@@ -11600,9 +11608,6 @@ async function loadRates(pre) {
         } catch (e) {}
 
         try {
-            loadPublicAvailability();
-        } catch (e) {}
-        try {
             updateHeritageStats();
         } catch (e) {}
         try {
@@ -11610,6 +11615,9 @@ async function loadRates(pre) {
         } catch (e) {}
     } catch (e) {
         /* keep defaults if the API is unavailable */
+    } finally {
+        // A rates failure says nothing about whether someone just booked.
+        loadPublicAvailability();
     }
 }
 
@@ -14232,8 +14240,7 @@ async function chatAvailRun(uid) {
     try {
         await loadAvailability(prop);
     } catch (e) {}
-    const ranges = propertyAvailability[prop] || [];
-    const clash = ranges.some((r) => r.start < co && r.end > ci); // end is checkout-exclusive
+    const clash = rangeClashes(prop, ci, co);
     const name = (propertyMeta[prop] || {}).name || prop;
     const nm = nightsBetween(ci, co);
     const span = `${dpPretty(ci)} → ${dpPretty(co)}`;
@@ -15697,58 +15704,74 @@ function renderCardRatings() {
 }
 // Fill each cottage card with its live "from £[couple rate] / night"
 // ---- Live availability on the homepage ----
-// One ?all=1 call feeds both the per-card "Next free" chips and the
-// late-availability spotlight, so the cards read as live inventory and
-// soon-expiring gaps sell themselves. Everything here is best-effort.
+// The cards, search and open calendars share one snapshot. Share only reads
+// still in progress, so a later visit always checks the server again.
 let publicAllAvailability = null;
-async function loadPublicAvailability() {
-    try {
-        const r = await apiGet('availability.php?all=1');
-        publicAllAvailability = r.props || null;
-        // ONE FETCH, BOTH STORES. This payload is every live cottage's ranges, and
-        // propertyAvailability was filled by a SECOND request for a cottage already
-        // in it. loadAvailability stays for the on-demand paths.
-        if (r && r.props && typeof r.props === 'object') {
-            Object.keys(r.props).forEach((k) => {
-                if (Array.isArray(r.props[k])) propertyAvailability[k] = r.props[k];
-            });
-            const dp = document.getElementById('date-picker');
-            if (dp && dp.classList.contains('open')) { try { renderDatePicker(); } catch (e) {} }
-            if (activeFrontProperty && propertyAvailability[activeFrontProperty]) {
-                try { renderAvailCal(); } catch (e) {}
-            }
-        }
-    } catch (e) {
-        publicAllAvailability = null;
+let propertyAvailability = {}; // checkout day is free
+let availabilityBatch = null;
+const availabilitySingles = new Map();
+
+function repaintAvailability() {
+    const dp = document.getElementById('date-picker');
+    if (dp && dp.classList.contains('open')) { try { renderDatePicker(); } catch (e) {} }
+    if (activeFrontProperty && propertyAvailability[activeFrontProperty]) {
+        try { renderAvailCal(); } catch (e) {}
     }
-    try {
-        renderCardAvailability();
-    } catch (e) {}
-    try {
-        renderLateAvailability();
-    } catch (e) {}
+    try { renderCardAvailability(); } catch (e) {}
+    try { renderLateAvailability(); } catch (e) {}
 }
-// Long-open tabs go stale: someone books while the page sits in a background
-// tab, and the chips/calendars keep claiming the old availability (the server
-// still rejects a stale enquiry — this keeps what the guest SEES truthful).
-// When the tab wakes after 10+ minutes hidden, re-pull everything
-// availability-shaped; each loader repaints its own surfaces when data lands.
-let __availHiddenAt = null;
-document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') {
-        __availHiddenAt = Date.now();
-        return;
+
+// A clash reported by the server needs a read begun AFTER the rejection.
+// Check request identity before publishing or clearing a superseded read.
+function loadPublicAvailability(force = false) {
+    const owner = isAuthenticated;
+    if (!force && availabilityBatch && availabilityBatch.owner === owner) return availabilityBatch.promise;
+    if (force) availabilitySingles.clear();
+    const promise = apiGet('availability.php?all=1')
+        .then((r) => {
+            if (availabilityBatch?.promise !== promise || owner !== isAuthenticated) return null;
+            const props = r && r.props;
+            if (!props || typeof props !== 'object' || Array.isArray(props) || !Object.values(props).every(Array.isArray)) return null;
+            publicAllAvailability = props;
+            for (const key of Object.keys(props)) {
+                availabilitySingles.delete(key); // a slower, older read must not overwrite this snapshot
+                propertyAvailability[key] = props[key];
+            }
+            repaintAvailability();
+            return props;
+        })
+        .catch(() => null) // keep the last good snapshot through a network failure
+        .finally(() => {
+            if (availabilityBatch?.promise === promise) availabilityBatch = null;
+        });
+    availabilityBatch = { owner, promise };
+    return promise;
+}
+
+async function loadAvailability(propKey) {
+    if (!propKey) return;
+    const owner = isAuthenticated;
+    if (availabilityBatch && availabilityBatch.owner === owner) {
+        const props = await availabilityBatch.promise;
+        if (owner !== isAuthenticated || Array.isArray(props?.[propKey])) return;
     }
-    if (__availHiddenAt && Date.now() - __availHiddenAt > 10 * 60 * 1000) {
-        try {
-            loadPublicAvailability();
-        } catch (e) {}
-        try {
-            if (activeFrontProperty) loadAvailability(activeFrontProperty);
-        } catch (e) {}
-    }
-    __availHiddenAt = null;
-});
+    const pending = availabilitySingles.get(propKey);
+    if (pending && pending.owner === owner) return pending.promise;
+    const promise = apiGet('availability.php?prop=' + encodeURIComponent(propKey))
+        .then((res) => {
+            if (availabilitySingles.get(propKey)?.promise !== promise || owner !== isAuthenticated || !Array.isArray(res.ranges)) return;
+            propertyAvailability[propKey] = res.ranges;
+            if (publicAllAvailability && propKey in publicAllAvailability) publicAllAvailability[propKey] = res.ranges;
+            repaintAvailability();
+        })
+        .catch(() => {}) // the server still checks the dates at submission
+        .finally(() => {
+            if (availabilitySingles.get(propKey)?.promise === promise) availabilitySingles.delete(propKey);
+        });
+    availabilitySingles.set(propKey, { owner, promise });
+    return promise;
+}
+
 // Free runs of at least minNights within the next `days`, from blocked
 // ranges (end-exclusive, matching availability.php). Returns
 // [{start, end (checkout), nights}] in date order. Scans from TOMORROW: under
@@ -15756,31 +15779,25 @@ document.addEventListener('visibilitychange', () => {
 // not an offer the site can honour (and one of exactly minNights would be a
 // night short from its real first check-in). Both callers offer dates.
 function freeGaps(ranges, days, minNights) {
-    const t0 = dpParse(ukShiftDays(todayDashed(), 1));
-    const blocked = new Set();
-    (ranges || []).forEach((r) => {
-        for (
-            let d = dpParse(r.start), end = dpParse(r.end);
-            d < end;
-            d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1)
-        ) {
-            blocked.add(formatDashed(d));
-        }
-    });
+    const first = ukShiftDays(todayDashed(), 1);
+    const limit = ukShiftDays(first, days);
+    // Bookings and imported blocks can overlap or arrive in separate groups.
+    // Merge only intervals touching this window, without expanding long blocks.
+    const blocks = (ranges || [])
+        .filter((r) => r && r.start < limit && r.end > first && r.start < r.end)
+        .sort((a, b) => a.start < b.start ? -1 : a.start > b.start ? 1 : 0);
     const gaps = [];
-    let run = null;
-    for (let i = 0; i < days; i++) {
-        const d = new Date(t0.getFullYear(), t0.getMonth(), t0.getDate() + i);
-        if (!blocked.has(formatDashed(d))) {
-            if (!run) run = { start: formatDashed(d), nights: 0 };
-            run.nights++;
-            run.end = formatDashed(new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1));
-        } else if (run) {
-            if (run.nights >= minNights) gaps.push(run);
-            run = null;
-        }
+    let start = first;
+    function addGap(end) {
+        const nights = nightsBetween(start, end);
+        if (nights >= minNights) gaps.push({ start, end, nights });
     }
-    if (run && run.nights >= minNights) gaps.push(run);
+    for (const block of blocks) {
+        if (block.start > start) addGap(block.start);
+        if (block.end > start) start = block.end;
+        if (start >= limit) break;
+    }
+    if (start < limit) addGap(limit);
     return gaps;
 }
 // How far ahead the homepage chip looks. The "nothing free" wording names the
@@ -15800,16 +15817,20 @@ function availChipHtml(gapStart, tomorrow) {
         ? `<span class="avail-chip now"><span class="dot"></span>Available from tomorrow</span>`
         : `<span class="avail-chip"><span class="dot"></span>Available from ${dpPretty(gapStart)}</span>`;
 }
-// First date in a free gap that is a permitted arrival day AND leaves minNights,
-// so the chip/late-strip never offer a check-in the enquiry form then refuses.
-// No arrival rule → the gap's start; none fits → null (try the next gap).
-function firstArrivalInGap(gap, minN, arrivalDays) {
-    if (!Array.isArray(arrivalDays) || arrivalDays.length === 0) return gap.start;
-    const s = dpParse(gap.start);
-    const latest = gap.nights - Math.max(1, minN);
-    for (let off = 0; off <= latest; off++) {
-        const d = new Date(s.getFullYear(), s.getMonth(), s.getDate() + off);
-        if (arrivalDays.includes(d.getDay())) return formatDashed(d);
+// Apply the same rules as the enquiry form to the actual stay we will offer.
+// A dated minimum can change mid-gap, and a short gap may qualify for gap fit.
+function firstBookableGap(key, days, floor = 1, cap = CHB_ENQ_MAX_NIGHTS) {
+    const rules = propertyRates[key] || defaultRates[key] || {};
+    const max = parseInt(rules.maxNights, 10);
+    const limit = max > 0 ? Math.min(cap, max) : cap;
+    if (limit < floor) return null;
+    for (const gap of freeGaps(publicAllAvailability[key], days, floor)) {
+        for (let offset = 0; offset <= gap.nights - floor; offset++) {
+            const start = ukShiftDays(gap.start, offset);
+            const nights = Math.min(gap.nights - offset, limit);
+            const end = ukShiftDays(start, nights);
+            if (!checkBookingRules(key, start, end)) return { start, end, nights };
+        }
     }
     return null;
 }
@@ -15822,25 +15843,14 @@ function renderCardAvailability() {
     const tomorrow = ukShiftDays(todayDashed(), 1);
     liveCottageKeys().forEach((k) => {
         if (!(k in publicAllAvailability)) return;
-        const rules = propertyRates[k] || {};
-        const minN = Math.max(1, rules.minNights || 1);
-        const arrivalDays = Array.isArray(rules.arrivalDays) ? rules.arrivalDays : [];
-        const gaps = freeGaps(publicAllAvailability[k], AVAIL_SCAN_DAYS, minN);
-        let firstStart = '';
-        for (const g of gaps) {
-            const s = firstArrivalInGap(g, minN, arrivalDays);
-            if (s && g.nights - nightsBetween(g.start, s) >= ruleMinNights(rules, s)) {
-                firstStart = s;
-                break;
-            }
-        }
-        const html = availChipHtml(firstStart, tomorrow);
+        const gap = firstBookableGap(k, AVAIL_SCAN_DAYS);
+        const html = availChipHtml(gap?.start || '', tomorrow);
         ['card-avail-' + k, 'home-card-avail-' + k].forEach((id) => {
             const el = document.getElementById(id);
             if (!el) return;
             el.innerHTML = html;
             // THE WORDS ARRIVE RATHER THAN MATERIALISE. This lands after
-            // loadAvailabilityAll() resolves, so a guest mid-scroll saw a line pop into
+            // loadPublicAvailability() resolves, so a guest mid-scroll saw a line pop into
             // existence; nothing MOVES (.card-avail reserves the row), so the fade is
             // about the arrival, not the space. FIRST FILL PER COTTAGE, and the flag
             // must outlive the element — renderCottageGrid rebuilds these cards and
@@ -15863,41 +15873,20 @@ function renderLateAvailability() {
         el.innerHTML = '';
         return;
     }
-    let best = /** @type {{k:string, g:{start:string,nights:number}, rules:any}|null} */ (null);
+    let best = /** @type {{k:string, g:{start:string,end:string,nights:number}}|null} */ (null);
     liveCottageKeys().forEach((k) => {
         if (!(k in publicAllAvailability)) return;
-        const rules = propertyRates[k] || {};
-        const minN = Math.max(2, rules.minNights || 1);
-        const arrivalDays = Array.isArray(rules.arrivalDays) ? rules.arrivalDays : [];
-        const g = freeGaps(publicAllAvailability[k], 14, minN)[0];
-        if (!g) return;
-        // Offer a permitted arrival day only; keep the offered start for the gap maths.
-        const start = firstArrivalInGap(g, minN, arrivalDays);
-        if (!start || g.nights - nightsBetween(g.start, start) < ruleMinNights(rules, start)) return;
-        const offered = { start, nights: g.nights - Math.round((dpParse(start).getTime() - dpParse(g.start).getTime()) / 864e5) };
-        if (
-            !best ||
-            offered.start < best.g.start ||
-            (offered.start === best.g.start && offered.nights > best.g.nights)
-        )
-            best = { k, g: offered, rules };
+        const g = firstBookableGap(k, 14, 2, 7);
+        if (g && (!best || g.start < best.g.start || (g.start === best.g.start && g.nights > best.g.nights))) {
+            best = { k, g };
+        }
     });
     if (!best) {
         el.innerHTML = '';
         return;
     }
     const name = (propertyMeta[best.k] && propertyMeta[best.k].name) || best.k;
-    // Clamp to the cottage's MAXIMUM stay too, or the seeded stay is one the form
-    // then refuses ("maximum stay of N nights").
-    const maxN = Math.max(0, parseInt(best.rules.maxNights, 10) || 0);
-    const nights = Math.min(best.g.nights, 7, maxN > 0 ? maxN : 7);
-    const co = formatDashed(
-        new Date(
-            dpParse(best.g.start).getFullYear(),
-            dpParse(best.g.start).getMonth(),
-            dpParse(best.g.start).getDate() + nights,
-        ),
-    );
+    const co = best.g.end;
     el.innerHTML = `<div class="late-avail">
                 <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="color:var(--accent);flex-shrink:0;"><rect x="3" y="4.5" width="18" height="16" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/></svg>
                 <span>Late availability — <strong>${escapeHtml(name)}</strong> is available <span style="white-space:nowrap">${hbRange(best.g.start, co)}</span></span>
@@ -16073,7 +16062,7 @@ function renderCottageGrid(gridId, idPrefix, withFav) {
         renderCardRatings();
     } catch (e) {}
     // ...AND THE AVAILABILITY, the one row this did not repaint. It is filled by a single
-    // call after loadAvailabilityAll() resolves, and loadRates rebuilds the grid after that
+    // call after loadPublicAvailability() resolves, and loadRates rebuilds the grid after that
     // — so every card settled with no "Available from …" at all, measured blank at rest.
     // Safe whenever: it returns early until availability has actually loaded.
     try {
@@ -17007,41 +16996,6 @@ const heroSearch = {
 };
 
 // ---- Availability for the public date picker ----
-// { propKey: [{start,end}] } — end is EXCLUSIVE (checkout day is free).
-let propertyAvailability = {};
-async function loadAvailability(propKey) {
-    if (!propKey) return;
-    try {
-        const res = await apiGet('availability.php?prop=' + encodeURIComponent(propKey));
-        propertyAvailability[propKey] = Array.isArray(res.ranges) ? res.ranges : [];
-        // If the picker is open, repaint with the fresh data
-        const dp = document.getElementById('date-picker');
-        if (dp && dp.classList.contains('open')) renderDatePicker();
-        // Repaint the read-only availability calendar on the cottage page
-        if (propKey === activeFrontProperty) renderAvailCal();
-    } catch (e) {
-        /* keep whatever we had; server still enforces */
-    }
-}
-// Hydrate propertyAvailability for MANY cottages in ONE request (availability.php
-// ?all=1) — the hero search needs every live cottage's ranges, so a per-cottage
-// fan-out was N round-trips (and N date-picker repaints) for the same data.
-async function loadAvailabilityAll(keys) {
-    try {
-        const r = await apiGet('availability.php?all=1');
-        const props = (r && r.props) || {};
-        (keys || Object.keys(props)).forEach((k) => {
-            if (Array.isArray(props[k])) propertyAvailability[k] = props[k];
-        });
-        const dp = document.getElementById('date-picker');
-        if (dp && dp.classList.contains('open')) renderDatePicker();
-        if (activeFrontProperty && propertyAvailability[activeFrontProperty]) {
-            try { renderAvailCal(); } catch (e) {}
-        }
-    } catch (e) {
-        /* keep whatever we had; server still enforces */
-    }
-}
 // ---- Read-only availability calendar (cottage page) ----
 let availCalMonth = null; // Date set to the 1st of the displayed month
 let __acMoStamp = 0;
@@ -18448,11 +18402,7 @@ async function runFlexSearch() {
     try {
         showHeroResults();
     } catch (e) {}
-    try {
-        await loadAvailabilityAll(keys);
-    } catch (e) {
-        /* loadAvailability keeps prior data; server still enforces */
-    }
+    await loadPublicAvailability();
     setMsg('');
     const { adults, children, month } = heroSearch;
     const results = {};
@@ -18581,11 +18531,7 @@ async function runHeroSearch() {
     try {
         showHeroResults();
     } catch (e) {}
-    try {
-        await loadAvailabilityAll(keys);
-    } catch (e) {
-        /* loadAvailability keeps prior data; server still enforces */
-    }
+    await loadPublicAvailability();
     setMsg('');
     const { adults, children, flex } = heroSearch;
     const results = {}; // key -> {fits, available, ci, co, offset, price, reason}
@@ -20059,12 +20005,9 @@ async function submitEnquiry(propKey) {
         // refresh every availability surface so the calendar and chips the
         // guest looks at next tell the truth about why.
         if (/no longer available/i.test(e.message || '')) {
-            try {
-                loadAvailability(propKey);
-            } catch (e2) {}
-            try {
-                loadPublicAvailability();
-            } catch (e2) {}
+            loadPublicAvailability(true).then((props) => {
+                if (!props?.[propKey]) loadAvailability(propKey);
+            });
         }
         setEnqMsg('details', "Sorry, your enquiry couldn't be sent: " + e.message);
         return;
@@ -22369,7 +22312,7 @@ const CHB_SK_CARD = '<div class="card glass-panel sk-card"><div class="skeleton 
 // the file short, the footer keeps showing "—" instead of this number.
 // Bump the value whenever a new version is shipped.
 (function () {
-    const BUILD = 'chbseo261128r2';
+    const BUILD = 'chbarch261212r2';
     /** @type {any} */ (window).__BUILD = BUILD; // exposed so the version watcher can detect new releases
     const el = document.getElementById('build-stamp');
     if (el) el.textContent = BUILD;

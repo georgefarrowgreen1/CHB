@@ -97,6 +97,8 @@ function table_cols($t)
 }
 $bcols = isset($tables['bookings']) ? table_cols('bookings') : [];
 
+// These settings are used by several independent checks on the same page.
+content_prefetch(['apikey-tides', 'google-review-url', 'cron-last-run', 'cron-auth', 'mailbox-poll', 'mail-sent-days', 'backup-passphrase']);
 $checks = [];
 function add(&$checks, $cat, $label, $status, $detail, $hint = '', array $extra = [])
 {
@@ -598,21 +600,25 @@ try {
     $insights['automation'] = ['lastRun' => content_value('cron-last-run') ?: null, 'jobs' => 11, 'recentFails' => 0];
 }
 // 3) Calendar (iCal) sync — connected feeds + imported blocks + last import.
+$feedLists = [];
 try {
     $feeds = 0;
-    foreach (db()->query("SELECT item_value FROM content WHERE item_key LIKE 'ical-feeds-%'")->fetchAll() as $r) {
+    foreach (db()->query("SELECT item_key, item_value FROM content WHERE item_key LIKE 'ical-feeds-%'") as $r) {
         // DECRYPT it: `ical-feeds-*` is a PRIVATE key (content_set_secret), so the
         // raw column is ciphertext and json_decode returned null on every row —
         // Status reported "No external feeds connected" while the feeds were syncing
         // normally, which is the one page an owner opens to find out whether they are.
         $arr = json_decode(decrypt_value((string) $r['item_value']), true);
         if (is_array($arr)) {
+            $feedLists[$r['item_key']] = $arr;
             $feeds += count($arr);
         }
     }
     $b = db()->query('SELECT COUNT(*) c, MAX(updated_at) m FROM ical_blocks')->fetch();
+    // The action prefix also matches years of successful imports. Scan
+    // only the past three days, keeping all historical failure spellings.
     $ie = db()
-        ->query("SELECT COUNT(*) c FROM activity_log WHERE action LIKE 'ical%fail%' AND created_at >= (NOW() - INTERVAL 3 DAY)")
+        ->query("SELECT COUNT(*) c FROM activity_log USE INDEX (idx_activity_created) WHERE action LIKE 'ical%fail%' AND created_at >= (NOW() - INTERVAL 3 DAY)")
         ->fetch();
     $insights['ical'] = [
         'feeds' => $feeds,
@@ -690,14 +696,12 @@ try {
     $cotSet = [];
     $lastOk = '';
     $propsList = db()->query('SELECT prop_key FROM properties WHERE archived_at IS NULL')->fetchAll(PDO::FETCH_COLUMN);
+    content_prefetch(array_map(fn($pk) => 'ical-status-' . $pk, $propsList));
     foreach ($propsList as $pk) {
-        $fr = db()->prepare('SELECT item_value FROM content WHERE item_key = ?');
-        $fr->execute(['ical-feeds-' . $pk]);
-        $fv = $fr->fetchColumn();
-        $fl = $fv === false ? [] : json_decode(decrypt_value((string) $fv), true);
+        $fl = $feedLists['ical-feeds-' . $pk] ?? [];
         $stat = content_json('ical-status-' . $pk, []);
         $src = is_array($stat) && is_array($stat['sources'] ?? null) ? $stat['sources'] : [];
-        foreach (is_array($fl) ? $fl : [] as $f) {
+        foreach ($fl as $f) {
             if (empty($f['url'])) {
                 continue;
             }

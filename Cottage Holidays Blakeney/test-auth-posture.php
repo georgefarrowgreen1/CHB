@@ -71,6 +71,7 @@ $REGISTRY = [
     'split-lib.php' => ['lib', [], 'pure decisions for whose money is whose (no direct entry)'],
     'reviews-lib.php' => ['lib', [], 'the reviews the site shows and their figures, on a given connection (reviews.php, home.php; no entry)'],
     'ssr-lib.php' => ['lib', [], 'pure: the home page first screen written from data (home.php; no entry)'],
+    'ssr-store.php' => ['lib', [], 'read-only listing and content queries for the public HTML routes'],
     'split-store.php' => ['lib', [], 'the split\'s settings and bank columns (no direct entry)'],
     'mailbox.php' => ['admin'],
     'notify-recipients.php' => ['admin'],

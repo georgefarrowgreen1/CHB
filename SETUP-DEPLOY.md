@@ -3,15 +3,9 @@
 Once this is set up, **every push to the `main` branch automatically uploads the
 site to your IONOS web space over SFTP.** No more dragging files in File Manager.
 
-The workflow lives in `.github/workflows/deploy.yml`. It uploads everything in the
-`Cottage Holidays Blakeney/` folder to your web root, renames `htaccess.txt` →
-`.htaccess`, and is deliberately careful:
+The workflow uses `.github/scripts/stage-site.sh` to prepare the application. It renames `htaccess.txt` to `.htaccess` and excludes the local `config.php`, setup tools, tests and development files. SQL migrations are included for `migrate.php`.
 
-- It **never deletes** anything on the server, so your uploaded photos in
-  `uploads/` and your live `config.php` are safe.
-- It **does not upload** `config.php` (keeps your real DB password on the server
-  only), the run-once tools `setup.php`/`health.php`, or repo-only files
-  (`*.md`, `*.sql`, `smoke-test.js`, old backups).
+The site serves requests during an upload. The workflow sends shared PHP libraries first, then `db.php`, then mirrors the whole staged site. Keep shared helpers compatible with the previous routes during that window. A second full mirror retries any missing files. Neither pass deletes remote-only files such as uploaded photos.
 
 ---
 

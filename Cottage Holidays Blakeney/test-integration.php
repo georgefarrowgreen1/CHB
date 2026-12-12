@@ -8555,7 +8555,7 @@ echo "\n== §105 nothing new costs almost nothing ==\n";
     $_SERVER["SCRIPT_NAME"] = "/it105-probe.php"; $_SERVER["REQUEST_METHOD"] = "GET"; $_SERVER["HTTP_HOST"] = "127.0.0.1";
     require __DIR__ . "/db.php"; require_once __DIR__ . "/bookings.php"; require_once __DIR__ . "/chat-lib.php"; require_once __DIR__ . "/content.php"; require_once __DIR__ . "/reviews.php";
     $what = $argv[1] ?? "";
-    if ($what === "lists") { echo json_encode([EMAIL_LOG_STAMPS, CHAT_THREADS_STAMPS, REVIEWS_STAMPS]); exit; }
+    if ($what === "lists") { echo json_encode([EMAIL_LOG_STAMPS, CHAT_THREADS_STAMPS, REVIEW_SUMMARY_TABLES]); exit; }
     if ($what === "log") { log_activity("comms", "comms.message", "Logged, 105", ["entity" => $argv[2], "entity_id" => "105105"]); exit; }
     if ($what === "roundtrip") {
         // Kept figures are JSON in the content table: read back, they must encode as built, with
@@ -8563,7 +8563,8 @@ echo "\n== §105 nothing new costs almost nothing ==\n";
         $out = [];
         foreach ([[], [["prop" => "it105", "stars" => 5, "text" => "A lovely week by the quay, thank you", "src" => "g"]]] as $all) {
             $built = reviews_summary($all);
-            $out[] = json_encode(reviews_kept_body(json_decode((string) json_encode($built), true))) === json_encode($built);
+            $memo = ["fp" => "test", "body" => json_decode((string) json_encode($built), true)];
+            $out[] = json_encode(reviews_cached_summary("test", $memo)) === json_encode($built);
         }
         echo json_encode($out);
         exit;

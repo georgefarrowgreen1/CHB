@@ -39,15 +39,18 @@ const { boot } = require('./ui-test-lib');
         console.log('  PAGEERR:', e.message);
         fails++;
     });
+    // This suite exercises the greeting and bubble layout for an empty thread.
+    const emptyThread = (route) => route.fulfill({ json: { ok: true, messages: [], team: [] } });
+    await page.route('**/messages.php*', emptyThread);
     await page.goto(t.base + '/index.html');
-    await page.waitForTimeout(1300);
+    await page.locator('#loading-overlay').waitFor({ state: 'hidden', timeout: 20000 });
 
     // ============================================================
     //  §1 — the empty thread leads with its welcome
     // ============================================================
     console.log('\n  §1 the chat opens on its welcome, not on a void');
     await page.evaluate(() => window.toggleChat());
-    await page.waitForTimeout(700);
+    await page.locator('#chat-thread .chat-hello').waitFor({ state: 'visible' });
 
     const empty = await page.evaluate(() => {
         const th = document.getElementById('chat-thread');
@@ -232,10 +235,11 @@ const { boot } = require('./ui-test-lib');
     // Reduced motion: nothing animates, and the scroll simply lands.
     const rm = await t.browser.newContext({ reducedMotion: 'reduce', viewport: { width: 390, height: 844 } });
     const p2 = await rm.newPage();
+    await p2.route('**/messages.php*', emptyThread);
     await p2.goto(t.base + '/index.html');
-    await p2.waitForTimeout(1200);
+    await p2.locator('#loading-overlay').waitFor({ state: 'hidden', timeout: 20000 });
     await p2.evaluate(() => window.toggleChat());
-    await p2.waitForTimeout(500);
+    await p2.locator('#chat-thread .chat-hello').waitFor({ state: 'visible' });
     const still = await p2.evaluate(() => {
         const th = document.getElementById('chat-thread');
         th.innerHTML = window.chatBubbles([{ role: 'guest', body: 'x', at: '2026-09-01 10:00:00' }], 'guest', true);

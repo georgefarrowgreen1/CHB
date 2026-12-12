@@ -40,6 +40,20 @@ const CHB_STAMP_SELF = '/*chb:stamped*/';
 // The content key a stamp is kept under.
 const CHB_STAMP_KEY = 'stamp-';
 
+// The deployed code: each PHP file's name, time and size, once a request.
+function chb_payload_code_fp(): string
+{
+    static $fp = null;
+    if ($fp === null) {
+        $code = [];
+        foreach (glob(__DIR__ . '/*.php') ?: [] as $f) {
+            $code[] = basename($f) . ':' . (int) @filemtime($f) . ':' . (int) @filesize($f);
+        }
+        $fp = md5(implode('|', $code));
+    }
+    return $fp;
+}
+
 // What a statement may change: [stamp names, whether a count of no rows means nothing
 // changed]. [] for a read or a statement naming no stamped table.
 function chb_stamp_targets(string $sql): array

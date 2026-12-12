@@ -7607,6 +7607,12 @@ body.offline-snap #admin-rail .rail-row[data-view='view-settings'] {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
   text-wrap: pretty;
 }
+/* A balance can include both years of a stay over New Year, the cottage
+   and a second payment date. Let the owner read the whole line on a phone. */
+#needs-you-list [data-nykey^="balance:"] .ny-sub {
+  display: block;
+  overflow-wrap: anywhere;
+}
 /* State said once: the chip carries it, the rail goes (transparent keeps the geometry). */
 .bk-row.pay-danger, .bk-row.pay-warn, .bk-row.pay-ok, .bk-row.pay-stay, .bk-row.pay-arrive { border-left-color: transparent; }
 /* The hub's guest-detail labels at reading size, sentence case. */
