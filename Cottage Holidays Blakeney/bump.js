@@ -101,7 +101,7 @@ const bumpConst = (name, when) => {
 };
 // admin-views.html shares admin.js's stamp on purpose: admin.js renders INTO that
 // markup, so the two must always ship together — one version can't drift.
-bumpConst('ADMIN_BUNDLE_V', ['admin.js', 'admin-views.html']);
+bumpConst('ADMIN_BUNDLE_V', ['admin.js', 'admin-status.js', 'admin-views.html']);
 bumpConst('ADMIN_CSS_V', 'admin.css');
 
 // ---- ?v= pins in index.html + sw.js CORE (app.js always — BUILD changes it)

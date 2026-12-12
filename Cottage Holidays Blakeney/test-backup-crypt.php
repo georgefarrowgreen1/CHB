@@ -112,9 +112,36 @@ bck('§5 a config const overrides the stored passphrase', strpos($bnc, 'BACKUP_P
 // which read back wrongly (a guest's \' ends the string, the rest runs as SQL)
 // wherever NO_BACKSLASH_ESCAPES is on — so the dump sets the mode it needs.
 echo "\n§6 the dump states its own SQL mode\n";
-$bsrc = (string) file_get_contents(__DIR__ . '/backup.php');
+$bsrc = (string) file_get_contents(__DIR__ . '/backup-store.php');
 bck('§6 the header sets a mode without NO_BACKSLASH_ESCAPES', strpos($bsrc, "SQL_MODE='NO_AUTO_VALUE_ON_ZERO'") !== false);
 bck('§6 …and the footer puts the restoring server\'s own mode back', strpos($bsrc, 'SET SQL_MODE=@OLD_SQL_MODE') !== false);
+
+require_once __DIR__ . '/backup-store.php';
+$scratch = tempnam(sys_get_temp_dir(), 'chb-verify');
+try {
+    $sql = 'CREATE TABLE ' . chr(96) . 'bookings' . chr(96) . ' (id INT);' . str_repeat(' ', 600) . "\nSET FOREIGN_KEY_CHECKS=1;\n";
+    $gz = gzencode($sql);
+    file_put_contents($scratch, $gz);
+    bck('a complete snapshot verifies', chb_backup_verify($scratch)['ok']);
+    file_put_contents($scratch, substr($gz, 0, -3));
+    bck('a truncated gzip trailer is refused even with complete SQL', !chb_backup_verify($scratch)['ok']);
+    file_put_contents($scratch, gzencode(str_replace('bookings', 'missing', $sql)));
+    bck('a snapshot missing bookings is refused', !chb_backup_verify($scratch)['ok']);
+    if (class_exists('ZipArchive')) {
+        $zip = new ZipArchive();
+        $zip->open($scratch, ZipArchive::OVERWRITE);
+        $zip->addFromString('uploads/1.jpg', 'photo-1');
+        $zip->addFromString('uploads/2.jpg', 'photo-2');
+        $zip->setCompressionIndex(1, ZipArchive::CM_STORE);
+        $zip->close();
+        bck('both entries of the archive were verified', chb_files_verify($scratch, 2)['ok']);
+        bck('a missing upload is refused', !chb_files_verify($scratch, 3)['ok']);
+        file_put_contents($scratch, str_replace('photo-2', 'photo-3', file_get_contents($scratch)));
+        bck('a damaged second upload is refused', !chb_files_verify($scratch, 2)['ok']);
+    }
+} finally {
+    @unlink($scratch);
+}
 
 echo "\n== Summary ==\n";
 if ($fail) {

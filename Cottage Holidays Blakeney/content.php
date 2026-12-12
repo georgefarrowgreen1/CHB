@@ -14,7 +14,7 @@ require_once __DIR__ . '/db.php';
 // that of each, so a public key can never be listed by mistake. An internal key missing
 // from the list is merely fetched and dropped, as every key used to be.
 const CONTENT_VISITOR_SKIP = [
-    'square-payouts', 'square-bank', 'mailbox-seen', 'mailbox-new', 'mailbox-poll',
+    'backup-health', 'square-payouts', 'square-bank', 'mailbox-seen', 'mailbox-new', 'mailbox-poll',
     'email-optout', 'inbox-state', 'activity-seen', 'uptime-history', 'weather-cache',
     'nlu-learned', 'nlu-suppressed', 'search-misses', 'search-undo', 'search-pins',
     'search-watchers', 'search-canon', 'guest-faq-misses', 'mail-sent-days', 'notify-prefs',

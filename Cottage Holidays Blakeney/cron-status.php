@@ -42,10 +42,26 @@ if (basename($_SERVER['SCRIPT_NAME'] ?? '') !== 'cron-status.php') {
 }
 
 // A separate read-only check lets the backup scheduler confirm the result
-// without ever calling the dispatcher on a dry run. Only expose one bit.
+// without ever calling the dispatcher on a dry run. Only aggregate signals leave the host.
 if (isset($_GET['daily']) && cron_auth($_SERVER, $_GET) === 'key') {
     header('Cache-Control: no-store');
-    json_out(['ok' => true, 'completedToday' => cron_completed_today()]);
+    require_once __DIR__ . '/jobs-store.php';
+    $complete = cron_completed_today();
+    $failed = 0;
+    if ($complete) {
+        foreach (daily_attempts(db(), gmdate('Y-m-d')) as $attempt) {
+            if (!in_array($attempt['state'], ['done', 'skipped'], true)) {
+                $failed++;
+            }
+        }
+    }
+    $backup = content_json('backup-health', []);
+    $result = ['ok' => true, 'completedToday' => $complete, 'failed' => $failed];
+    if (is_array($backup) && !empty($backup['verified'])) {
+        $result['offsite'] = !empty($backup['offsite']) && strtotime($backup['lastSent'] ?? '') > time() - 8 * 86400;
+        $result['restored'] = !empty($backup['restoreChecked']) && strtotime($backup['lastRestore'] ?? '') > time() - 8 * 86400;
+    }
+    json_out($result);
 }
 
 require_admin();

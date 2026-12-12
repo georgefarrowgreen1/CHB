@@ -106,6 +106,8 @@ try {
 // CI and (b) the behavioural checks below see the full app.
 let adminScript = '';
 try { adminScript = fs.readFileSync(path.join(path.dirname(HTML_PATH), 'admin.js'), 'utf8'); } catch (e) {}
+// Scan and evaluate the lazy Status feature with every other admin action.
+adminScript += '\n' + fs.readFileSync(path.join(path.dirname(HTML_PATH), 'admin-status.js'), 'utf8');
 // The back-office MARKUP lives in admin-views.html (split out of index.html so
 // guests never download it). It is injected into index.html's empty view shells
 // at runtime, so for every markup gate below it counts as part of the page —
@@ -182,6 +184,53 @@ if (typeof pb !== 'function') {
             check(`${c.name}: ${k} = ${c.expect[k]}`, k === 'nights' ? p[k] === c.expect[k] : approx(p[k], c.expect[k]));
         });
     });
+}
+// Compare the two real engines, including interactions between rules and
+// calendar boundaries. No live data or calls to the booking API.
+if (typeof pb === 'function') {
+    const matrix = [];
+    for (const start of ['2026-03-27', '2026-06-05', '2026-10-23']) {
+        for (const nights of [1, 2, 3, 7]) {
+            for (const lead of [0, 5, 6]) {
+                for (const days of ['', '5,6']) {
+                    const shift = (n) => new Date(Date.parse(start) + n * 86400000).toISOString().slice(0, 10);
+                    matrix.push({
+                        rate: { couple_rate: 103.75, extra_adult_rate: 18.5, child_rate: 6.25, booking_fee: 45,
+                            transaction_pct: 2.95, weekend_pct: 12.5, weekend_days: days, lastmin_pct: 15,
+                            lastmin_days: 5, short_fee: 17.5, short_max: 2 },
+                        seasons: [{ start_date: shift(1), end_date: shift(3), couple_rate: 156.5 }],
+                        adults: days ? 3 : 2, children: nights % 2, deposit: nights === 2 ? 0 : null,
+                        checkIn: start, checkOut: shift(nights), today: shift(-lead),
+                    });
+                }
+            }
+        }
+    }
+    const expected = JSON.parse(require('child_process').execFileSync('php', ['-r', [
+        "date_default_timezone_set('Europe/London'); require 'pricing.php';",
+        '$cases = json_decode(stream_get_contents(STDIN), true);',
+        'echo json_encode(array_map(fn($c) => price_breakdown($c["rate"], $c["adults"], $c["children"],',
+        '$c["checkIn"], $c["checkOut"], $c["deposit"], $c["seasons"], $c["today"]), $cases));',
+    ].join('\n')], { cwd: __dirname, input: JSON.stringify(matrix), encoding: 'utf8' }));
+    const table = vm.runInContext('propertyRates', ctx);
+    const seasons = vm.runInContext('propertySeasons', ctx);
+    const differences = [];
+    for (const [idx, c] of matrix.entries()) {
+        const r = c.rate;
+        table.probe = { coupleRate: r.couple_rate, extraAdultRate: r.extra_adult_rate, childRate: r.child_rate,
+            damagesDeposit: r.booking_fee, transactionPct: r.transaction_pct, weekendPct: r.weekend_pct,
+            weekendDays: r.weekend_days, lastminPct: r.lastmin_pct, lastminDays: r.lastmin_days,
+            shortFee: r.short_fee, shortMax: r.short_max };
+        seasons.probe = c.seasons;
+        const quote = pb('probe', c.adults, c.children, c.checkIn, c.checkOut, c.deposit, c.today);
+        for (const [field, value] of Object.entries(expected[idx])) {
+            if (!approx(quote[field], value)) differences.push(idx + '.' + field);
+        }
+    }
+    delete table.probe;
+    delete seasons.probe;
+    check('all 72 seasonal, weekend, discount, short stay and clock-change quotes agree to the penny',
+        expected.length === 72 && differences.length === 0, differences.slice(0, 5).join(', '));
 }
 // Weekend uplift — tested via the pure helper (propertyRates isn't reachable in
 // the shim). MUST match weekend_pct_for_night()/nightly_rate_for() in pricing.php.
@@ -1892,11 +1941,11 @@ console.log('\n== 10. Design-system & recent-fix contracts ==');
             // The half the first version never checked: the comments are gone.
             const before = commentsLeft(src, kind);
             const after = commentsLeft(out, kind);
-            check(`${f}: no comment is left (${before} before, ${after} after)`, before > 20 && after === 0);
+            check(`${f}: no comment is left (${before} before, ${after} after)`, before > (f === 'admin-status.js' ? 10 : 20) && after === 0);
             // …and it actually SAVES something, or the deploy step is theatre.
             const zlib = require('zlib');
             const saved = zlib.gzipSync(Buffer.from(src)).length - zlib.gzipSync(Buffer.from(out)).length;
-            check(`${f}: it saves real bytes (${(saved / 1024).toFixed(1)}KB gz)`, saved > 2000, String(saved));
+            check(`${f}: it saves real bytes (${(saved / 1024).toFixed(1)}KB gz)`, saved > (f === 'admin-status.js' ? 700 : 2000), String(saved));
         });
         // The deploy's stage script must run it, with --verify, and the deploy must stage
         // with that script, or the guest payload never shrinks.
@@ -2291,7 +2340,7 @@ console.log('\n== 7. Every required PHP file survives the deploy ==');
     // purpose, so a dev tool can't ship by accident and a page script can't be missed.
     const js = [...shipped].filter((f) => !f.includes('/') && f.endsWith('.js')).sort();
     check(`the shipped scripts are exactly the site's own (${js.join(', ')})`,
-        JSON.stringify(js) === JSON.stringify(['admin.js', 'app.js', 'guest-app.js', 'search-attribution.js', 'status.js', 'sw.js']));
+        JSON.stringify(js) === JSON.stringify(['admin-status.js', 'admin.js', 'app.js', 'guest-app.js', 'search-attribution.js', 'status.js', 'sw.js']));
     // The runtime folders ship as their guard files only (a working copy has photos and
     // session files in them; the host keeps its own).
     const runtime = [...shipped].filter((f) => /^(uploads|sessions|backups)\//.test(f)).sort();
@@ -2707,7 +2756,8 @@ console.log('\n§14 A front-end change runs the browser tests');
         .map((s) => s.slice(1, -1).replace(/\?.*$/, ''))
         .filter((f) => /\.(html|js|css)$/.test(f) || f === 'manifest.json');
     const harness = fs.readdirSync(__dirname).filter((f) => /^(ui-tests?|ui-test-.+|layout-test|e2e-test|a11y-test)\.js$/.test(f));
-    const files = [...new Set([...core, 'sw.js', 'admin.js', 'admin.css', 'admin-views.html', ...harness])];
+    const files = [...new Set([...core, 'sw.js', 'admin.js', 'admin-status.js', 'admin.css', 'admin-views.html', ...harness])];
+    check('cron-status.php alone does not run UI jobs', !runs.test('Cottage Holidays Blakeney/cron-status.php'));
     const missed = files.filter((f) => !runs.test('Cottage Holidays Blakeney/' + f));
     check(`every front-end file triggers the browser jobs (${files.length} files)`, core.length >= 5 && harness.length >= 20 && missed.length === 0, missed.join(', '));
 }

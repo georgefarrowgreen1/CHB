@@ -37,224 +37,7 @@ if (!$isCron && !$readOnly && ($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') 
 
 $dir = __DIR__ . '/backups';
 
-// ---- Build one INSERT-complete SQL dump of every table ----
-function chb_dump_sql()
-{
-    $pdo = db();
-    $out =
-        "-- Cottage Holidays Blakeney database backup\n-- Created " .
-        date('c') .
-        "\n" .
-        // The values below are quoted with backslash escapes, which only read back
-        // correctly under a mode WITHOUT NO_BACKSLASH_ESCAPES: restored where that
-        // mode is on, a guest's \' would end the string early and the rest of their
-        // text would run as SQL. The dump states its own mode, as mysqldump does.
-        "SET NAMES utf8mb4;\nSET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='NO_AUTO_VALUE_ON_ZERO';\nSET FOREIGN_KEY_CHECKS=0;\n\n";
-    $tables = $pdo->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
-    foreach ($tables as $t) {
-        $tq = '`' . str_replace('`', '``', $t) . '`';
-        $create = $pdo->query("SHOW CREATE TABLE {$tq}")->fetch();
-        $createSql = $create['Create Table'] ?? (array_values($create)[1] ?? '');
-        if ($createSql === '') {
-            continue;
-        } // e.g. a VIEW — skip rather than break restore
-        $out .= "DROP TABLE IF EXISTS {$tq};\n{$createSql};\n";
-        $st = $pdo->query("SELECT * FROM {$tq}");
-        $cols = null;
-        $batch = [];
-        while ($row = $st->fetch(PDO::FETCH_ASSOC)) {
-            if ($cols === null) {
-                $cols = '(`' . implode('`,`', array_map(fn($c) => str_replace('`', '``', $c), array_keys($row))) . '`)';
-            }
-            $vals = array_map(fn($v) => $v === null ? 'NULL' : $pdo->quote((string) $v), array_values($row));
-            $batch[] = '(' . implode(',', $vals) . ')';
-            if (count($batch) >= 200) {
-                $out .= "INSERT INTO {$tq} {$cols} VALUES\n" . implode(",\n", $batch) . ";\n";
-                $batch = [];
-            }
-        }
-        if ($batch) {
-            $out .= "INSERT INTO {$tq} {$cols} VALUES\n" . implode(",\n", $batch) . ";\n";
-        }
-        $out .= "\n";
-    }
-    return $out . "SET FOREIGN_KEY_CHECKS=1;\nSET SQL_MODE=@OLD_SQL_MODE;\n";
-}
-
-// ---- Write the gzipped dump into backups/, rotating out the oldest ----
-function chb_backup_write($dir)
-{
-    if (!is_dir($dir)) {
-        @mkdir($dir, 0755, true);
-    }
-    // Self-heal the deny-all guard even if the folder was created by hand.
-    $ht = $dir . '/.htaccess';
-    if (!is_file($ht)) {
-        @file_put_contents(
-            $ht,
-            "Require all denied\n<IfModule !mod_authz_core.c>\nOrder allow,deny\nDeny from all\n</IfModule>\nOptions -Indexes\n",
-        );
-    }
-    $sql = chb_dump_sql();
-    $file = $dir . '/chb-backup-' . date('Ymd-His') . '.sql.gz';
-    if (@file_put_contents($file, gzencode($sql, 9)) === false) {
-        return ['ok' => false, 'error' => 'Could not write to backups/ — check folder permissions.'];
-    }
-    // Keep the newest 8.
-    $all = glob($dir . '/chb-backup-*.sql.gz') ?: [];
-    sort($all);
-    while (count($all) > 8) {
-        @unlink(array_shift($all));
-    }
-    return ['ok' => true, 'file' => $file, 'bytes' => filesize($file)];
-}
-
-function chb_backup_latest($dir)
-{
-    $all = glob($dir . '/chb-backup-*.sql.gz') ?: [];
-    sort($all);
-    return $all ? end($all) : null;
-}
-
-// ---- FILES archive: zip uploads/ into backups/, rotating, change-aware ----
-function chb_files_latest($dir)
-{
-    $all = glob($dir . '/chb-files-*.zip') ?: [];
-    sort($all);
-    return $all ? end($all) : null;
-}
-
-// Every regular file under uploads/ (flat today, but walk subfolders so a
-// future re-organisation doesn't silently shrink the archive).
-function chb_uploads_files()
-{
-    $root = __DIR__ . '/uploads';
-    if (!is_dir($root)) {
-        return [];
-    }
-    $files = [];
-    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
-    foreach ($it as $f) {
-        if ($f->isFile()) {
-            $files[] = $f->getPathname();
-        }
-    }
-    sort($files);
-    return $files;
-}
-
-function chb_files_backup_write($dir, $force = false)
-{
-    $files = chb_uploads_files();
-    if (!$files) {
-        return ['ok' => true, 'ran' => false, 'reason' => 'uploads/ is empty — nothing to archive'];
-    }
-    if (!is_dir($dir)) {
-        @mkdir($dir, 0755, true);
-    }
-    // Skip the (potentially slow) re-zip when nothing changed since the last
-    // archive — compare the newest upload mtime against the zip's.
-    $latest = chb_files_latest($dir);
-    if (!$force && $latest) {
-        $newest = 0;
-        foreach ($files as $f) {
-            $newest = max($newest, (int) @filemtime($f));
-        }
-        if ($newest <= (int) filemtime($latest)) {
-            return ['ok' => true, 'ran' => false, 'reason' => 'no uploads changed since the last archive', 'file' => $latest, 'bytes' => filesize($latest), 'files' => null];
-        }
-    }
-    @set_time_limit(300);
-    $file = $dir . '/chb-files-' . date('Ymd-His') . '.zip';
-    $zip = new ZipArchive();
-    if ($zip->open($file, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
-        return ['ok' => false, 'error' => 'Could not create the files archive — check backups/ permissions.'];
-    }
-    $root = __DIR__ . '/uploads';
-    $added = 0;
-    foreach ($files as $f) {
-        // Images are already compressed — store, don't deflate (much faster).
-        if ($zip->addFile($f, 'uploads/' . ltrim(substr($f, strlen($root)), '/'))) {
-            $zip->setCompressionIndex($added, ZipArchive::CM_STORE);
-            $added++;
-        }
-    }
-    if (!$zip->close()) {
-        @unlink($file);
-        return ['ok' => false, 'error' => 'Files archive failed to finalise — possibly out of disk space.'];
-    }
-    // Keep the newest 2 — these are big, and the DB dumps carry the history.
-    $all = glob($dir . '/chb-files-*.zip') ?: [];
-    sort($all);
-    while (count($all) > 2) {
-        @unlink(array_shift($all));
-    }
-    return ['ok' => true, 'ran' => true, 'file' => $file, 'bytes' => filesize($file), 'files' => $added];
-}
-
-// A zip that won't open or whose entry count disagrees with uploads/ is not a
-// backup — same philosophy as chb_backup_verify.
-function chb_files_verify($file)
-{
-    if (!$file || !is_file($file)) {
-        return ['ok' => false, 'error' => 'No files archive stored yet.'];
-    }
-    $zip = new ZipArchive();
-    if ($zip->open($file, ZipArchive::CHECKCONS) !== true) {
-        return ['ok' => false, 'error' => 'Corrupt — the files archive fails its consistency check.'];
-    }
-    $n = $zip->numFiles;
-    $readable = $n > 0 && $zip->getFromIndex(0) !== false;
-    $zip->close();
-    if (!$readable) {
-        return ['ok' => false, 'error' => 'Files archive is empty or unreadable.'];
-    }
-    return ['ok' => true, 'files' => $n];
-}
-
-// ---- Verify a backup is sound WITHOUT a second database (shared hosting has
-//      none to restore into). We fully decompress the dump — which catches a
-//      truncated or corrupt gzip — and confirm it actually contains table
-//      definitions (incl. bookings) and finished writing (the end marker). That's
-//      what makes "we have backups" trustworthy rather than hopeful. ----
-function chb_backup_verify($file)
-{
-    if (!$file || !is_file($file)) {
-        return ['ok' => false, 'error' => 'No backup file to verify.'];
-    }
-    $gz = @gzopen($file, 'rb');
-    if (!$gz) {
-        return ['ok' => false, 'error' => 'Could not open the backup (gzip).'];
-    }
-    $bytes = 0;
-    $tables = 0;
-    $hasBookings = false;
-    $tail = '';
-    while (!gzeof($gz)) {
-        $chunk = gzread($gz, 262144);
-        if ($chunk === false) {
-            gzclose($gz);
-            return ['ok' => false, 'error' => 'Corrupt — the backup would not fully decompress.'];
-        }
-        $bytes += strlen($chunk);
-        $tables += substr_count($chunk, 'CREATE TABLE');
-        if (strpos($chunk, '`bookings`') !== false) {
-            $hasBookings = true;
-        }
-        $tail = substr($tail . $chunk, -200); // keep only the end, to check the marker
-    }
-    gzclose($gz);
-    if ($bytes < 500) {
-        return ['ok' => false, 'error' => 'Backup looks empty (' . $bytes . ' bytes decompressed).'];
-    }
-    if ($tables < 1) {
-        return ['ok' => false, 'error' => 'Backup contains no table definitions.'];
-    }
-    if (strpos($tail, 'SET FOREIGN_KEY_CHECKS=1;') === false) {
-        return ['ok' => false, 'error' => 'Backup looks truncated — the end marker is missing.'];
-    }
-    return ['ok' => true, 'tables' => $tables, 'bytes' => $bytes, 'has_bookings' => $hasBookings];
-}
+require_once __DIR__ . '/backup-store.php';
 
 // ---- Admin: stream the newest dump for download ----
 if ($action === 'download') {
@@ -282,19 +65,6 @@ if ($action === 'download_files') {
     header('Content-Length: ' . filesize($f));
     readfile($f);
     exit();
-}
-
-// ---- Admin: archive uploads/ right now ----
-if ($action === 'run_files') {
-    require_admin();
-    $r = chb_files_backup_write($dir, true);
-    if (empty($r['ok'])) {
-        log_activity('system', 'backup.files_fail', 'Files archive FAILED — ' . ($r['error'] ?? 'unknown'), ['severity' => 'action', 'entity' => 'backup']);
-        json_out(['ok' => false, 'error' => $r['error'] ?? 'Files archive failed'], 500);
-    }
-    $v = chb_files_verify($r['file'] ?? null);
-    log_activity('system', 'backup.files_run', 'Uploads archived (' . number_format(($r['bytes'] ?? 0) / 1048576, 1) . ' MB, ' . (int) ($r['files'] ?? 0) . ' files)' . (empty($v['ok']) ? ' — VERIFY FAILED' : ''), ['entity' => 'backup']);
-    json_out(['ok' => true, 'ran' => true, 'file' => basename($r['file']), 'bytes' => $r['bytes'], 'files' => $r['files'], 'verified' => !empty($v['ok']), 'verify_error' => $v['error'] ?? null]);
 }
 
 // ---- Admin: list what's stored ----
@@ -341,37 +111,65 @@ if (!$isCron) {
 }
 $force = $action === 'run' || !empty($_GET['force']);
 
+// Both manual and scheduled archive writers use this same connection lock.
 // Cron path: once per ISO week, from Monday — on the first run of the week, so a
 // Monday with no cron run no longer means no off-site copy that week. One run at a
 // time (two would email two backups).
 $week = date('o-\WW');
-if (!$force) {
-    if (content_value('backup-last-week') === $week) {
-        json_out(['ok' => true, 'ran' => false, 'reason' => 'already ran this week']);
+try {
+    if ((string) db()->query("SELECT GET_LOCK('chb_backup_run', 0)")->fetchColumn() !== '1') {
+        json_out(['ok' => false, 'error' => 'A backup is already running.'], 409);
     }
-    try {
-        if ((string) db()->query("SELECT GET_LOCK('chb_backup_run', 0)")->fetchColumn() !== '1') {
-            json_out(['ok' => true, 'ran' => false, 'reason' => 'another run is taking it']);
+} catch (Throwable $e) {
+    json_out(['ok' => false, 'error' => 'Backup lock unavailable.'], 503);
+}
+// ---- Admin: archive uploads/ right now ----
+if ($action === 'run_files') {
+    require_admin();
+    $r = chb_files_backup_write($dir, true);
+    if (empty($r['ok'])) {
+        log_activity('system', 'backup.files_fail', 'Files archive FAILED — ' . ($r['error'] ?? 'unknown'), ['severity' => 'action', 'entity' => 'backup']);
+        json_out(['ok' => false, 'error' => $r['error'] ?? 'Files archive failed'], 500);
+    }
+    if (empty($r['file'])) {
+        json_out(['ok' => true, 'ran' => false, 'reason' => $r['reason'] ?? 'No uploads to archive.']);
+    }
+    // chb_files_backup_write verified every entry before publishing.
+    log_activity('system', 'backup.files_run', 'Uploads archived (' . number_format(($r['bytes'] ?? 0) / 1048576, 1) . ' MB, ' . (int) ($r['files'] ?? 0) . ' files)', ['entity' => 'backup']);
+    json_out(['ok' => true, 'ran' => true, 'file' => basename($r['file']), 'bytes' => $r['bytes'], 'files' => $r['files'], 'verified' => true, 'verify_error' => null]);
+}
+
+$history = content_json('backup-health', []);
+$history = is_array($history) ? $history : [];
+if (!$force && content_value('backup-last-week') === $week) {
+    // A file failure must not prevent delivery of the database snapshot.
+    // After that delivery, retry only the files, never the database email.
+    if (($history['filesOk'] ?? true) === false) {
+        try {
+            $files = chb_files_backup_write($dir);
+        } catch (Throwable $e) {
+            $files = ['ok' => false];
         }
-    } catch (\Throwable $e) {
+        if (empty($files['ok'])) {
+            json_out(['ok' => false, 'error' => 'Uploads archive still due.'], 500);
+        }
+        $history['filesOk'] = true;
+        content_set_scalar('backup-health', $history);
+        json_out(['ok' => true, 'ran' => true, 'files_ran' => true]);
     }
-    if (content_value('backup-last-week') === $week) {
-        json_out(['ok' => true, 'ran' => false, 'reason' => 'already ran this week']);
-    }
+    json_out(['ok' => true, 'ran' => false, 'reason' => 'already ran this week']);
 }
-
-$res = chb_backup_write($dir);
-if (empty($res['ok'])) {
-    log_activity('system', 'backup.fail', 'Database backup FAILED — ' . ($res['error'] ?? 'unknown error'), ['severity' => 'action', 'entity' => 'backup']);
-    json_out(['ok' => false, 'error' => $res['error'] ?? 'Backup failed'], 500);
+@set_time_limit(300);
+try {
+    $res = chb_backup_write($dir);
+} catch (Throwable $e) {
+    $res = ['ok' => false, 'error' => 'Could not create or verify the database snapshot.'];
 }
-
-// Verify the dump we just wrote actually decompresses and contains the schema —
-// a backup you can't restore is worse than none, so flag it loudly if not.
-$verify = chb_backup_verify($res['file']);
-if (empty($verify['ok'])) {
-    log_activity('system', 'backup.verify_fail', 'Backup written but verification FAILED — ' . ($verify['error'] ?? 'unknown'), ['severity' => 'action', 'entity' => 'backup']);
+if (!$res['ok']) {
+    log_activity('system', 'backup.fail', $res['error'], ['severity' => 'action', 'entity' => 'backup']);
+    json_out(['ok' => false, 'error' => $res['error'], 'retryable' => true], 500);
 }
+$verify = $res['verify'];
 
 // Refresh the uploads archive on the same weekly beat (skips itself when no
 // upload changed). A failure here never blocks the DB backup — just log it.
@@ -384,18 +182,21 @@ try {
         log_activity('system', 'backup.files_run', 'Uploads archived (' . number_format(($filesRes['bytes'] ?? 0) / 1048576, 1) . ' MB, ' . (int) ($filesRes['files'] ?? 0) . ' files)', ['entity' => 'backup']);
     }
 } catch (\Throwable $e) {
-    log_activity('system', 'backup.files_fail', 'Files archive FAILED — ' . $e->getMessage(), ['severity' => 'action', 'entity' => 'backup']);
+    $filesRes = ['ok' => false];
+    log_activity('system', 'backup.files_fail', 'Files archive could not be built', ['severity' => 'action', 'entity' => 'backup']);
 }
 
-try {
-    db()
-        ->prepare(
-            "INSERT INTO content (item_key, item_value) VALUES ('backup-last-week', ?)
-                   ON DUPLICATE KEY UPDATE item_value = VALUES(item_value), updated_at = CURRENT_TIMESTAMP",
-        )
-        ->execute([json_encode($week)]);
-} catch (\Throwable $e) {
+// Record a pending offsite result before attempting delivery, so even a
+// timeout cannot leave last week's success showing for the new snapshot.
+$history['verified'] = gmdate('c');
+$history['offsite'] = false;
+$history['filesOk'] = !empty($filesRes['ok']);
+$history['restoreChecked'] = $res['restored'];
+if ($res['restored']) {
+    $history['lastRestore'] = gmdate('c');
 }
+content_set_scalar('backup-health', $history);
+content_set_scalar('backup-last-week', $week);
 
 // Email the dump to the owner so a copy lives off the host (best-effort; the
 // stored copy above already succeeded). Attachments cap out well below what
@@ -435,6 +236,10 @@ try {
         $blob = $why === '' ? backup_encrypt(file_get_contents($res['file']), $pass) : '';
         $atts = [];
         $encNote = '';
+        if ($blob !== '' && backup_decrypt($blob, $pass) !== file_get_contents($res['file'])) {
+            $blob = '';
+            $why = 'The encrypted copy could not be verified.';
+        }
         if ($blob !== '') {
             $encName = basename($res['file']) . '.enc';
             $atts[] = ['filename' => $encName, 'mime' => 'application/octet-stream', 'content' => $blob];
@@ -457,8 +262,21 @@ try {
     $emailErr = $e->getMessage();
 }
 
+$sentCopy = $emailed && !empty($blob);
+if ($sentCopy) {
+    $history['offsite'] = true;
+    $history['lastSent'] = gmdate('c');
+    content_set_scalar('backup-health', $history);
+}
+if (!$sentCopy) {
+    log_activity('system', 'backup.offsite', 'No encrypted backup confirmed by the email service', ['severity' => 'warn', 'entity' => 'backup']);
+}
 $verifyNote = !empty($verify['ok']) ? ' — verified, ' . (int) $verify['tables'] . ' tables' : ' — VERIFY FAILED';
 log_activity('system', 'backup.run', 'Database backup created (' . number_format($res['bytes'] / 1024, 0) . ' KB)' . $verifyNote, ['entity' => 'backup']);
+if (empty($filesRes['ok'])) {
+    // A scheduled retry sees the week marker and can only rebuild uploads.
+    json_out(['ok' => false, 'error' => 'Database verified. Files archive still due.', 'retryable' => $isCron && !$force], 500);
+}
 json_out([
     'ok' => true,
     'ran' => true,
@@ -467,6 +285,7 @@ json_out([
     'verified' => !empty($verify['ok']),
     'verify_error' => $verify['error'] ?? null,
     'tables' => $verify['tables'] ?? null,
+    'restore_checked' => $res['restored'],
     'emailed' => $emailed,
     // Stated so the owner (and the gate) can tell a report-only email from one
     // carrying the encrypted dump — "emailed" alone can't say which.

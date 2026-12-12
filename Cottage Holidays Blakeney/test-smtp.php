@@ -35,18 +35,25 @@ function with_server($mode, $fn)
 {
     global $SCRATCH, $PORT;
     $log = "$SCRATCH/smtp-fake.log";
+    @unlink($log . '.ready');
     $proc = proc_open(
         ['php', __DIR__ . '/test-smtp-server.php', (string) $PORT, $mode, $log],
         [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
         $pipes,
     );
-    usleep(400000); // let it bind
     try {
+        $until = microtime(true) + 5;
+        while (!file_exists($log . '.ready')) {
+            if (microtime(true) > $until || !proc_get_status($proc)['running']) {
+                throw new RuntimeException('Test mail server could not start.');
+            }
+            usleep(10000);
+        }
         $fn($log);
     } finally {
         proc_terminate($proc);
         proc_close($proc);
-        usleep(200000);
+        @unlink($log . '.ready');
     }
 }
 

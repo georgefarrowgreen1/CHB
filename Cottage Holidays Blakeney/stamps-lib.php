@@ -40,11 +40,15 @@ const CHB_STAMP_SELF = '/*chb:stamped*/';
 // The content key a stamp is kept under.
 const CHB_STAMP_KEY = 'stamp-';
 
-// The deployed code: each PHP file's name, time and size, once a request.
+// Production reads one release marker. Unbuilt developer trees track file edits.
 function chb_payload_code_fp(): string
 {
     static $fp = null;
     if ($fp === null) {
+        $release = trim((string) @file_get_contents(__DIR__ . '/.deploy-commit'));
+        if (preg_match('/^[0-9a-f]{40}$/D', $release)) {
+            return $fp = md5($release);
+        }
         $code = [];
         foreach (glob(__DIR__ . '/*.php') ?: [] as $f) {
             $code[] = basename($f) . ':' . (int) @filemtime($f) . ':' . (int) @filesize($f);
@@ -136,6 +140,13 @@ final class ChbPDO extends PDO
     // statement, so lastInsertId() reads exactly as it would with no stamp at all.
     private ?string $chbLastId = null;
     private bool $chbBumping = false;
+    private int $chbStarted = 0;
+    private int $chbPeakNs = 0;
+
+    public function peakQueryMs(): int
+    {
+        return (int) round($this->chbPeakNs / 1000000);
+    }
 
     public function __construct(string $dsn, ?string $username = null, ?string $password = null, ?array $options = null)
     {
@@ -151,6 +162,7 @@ final class ChbPDO extends PDO
     // A real statement is about to run: from here the connection's own id is the truth.
     public function chbBefore(): void
     {
+        $this->chbStarted = hrtime(true);
         if (!$this->chbBumping) {
             $this->chbLastId = null;
         }
@@ -205,6 +217,7 @@ final class ChbPDO extends PDO
     // A statement ran and changed $rows rows.
     public function chbSeen(string $sql, int $rows): void
     {
+        $this->chbPeakNs = max($this->chbPeakNs, hrtime(true) - $this->chbStarted);
         [$names, $dml] = chb_stamp_targets($sql);
         if ($names && !($dml && $rows === 0)) {
             $this->chbTouch($names);
@@ -267,4 +280,35 @@ final class ChbStmt extends PDOStatement
         }
         return $ok;
     }
+}
+
+// Aggregate only over-budget requests on known paths. No SQL, arguments,
+// visitor identifiers or request URLs are collected. No write on a fast hit.
+function chb_watch_request(ChbPDO $pdo): void
+{
+    $route = basename($_SERVER['SCRIPT_FILENAME'] ?? '');
+    $budget = match ($route) {
+        'availability.php', 'rates.php', 'reviews.php', 'content.php' => 500,
+        'bootstrap.php', 'home.php', 'cottages.php', 'cottage.php' => 800,
+        'admin-bootstrap.php', 'bookings.php', 'enquiries.php' => 1500,
+        default => 0,
+    };
+    if (!$budget || PHP_SAPI === 'cli') {
+        return;
+    }
+    $start = $_SERVER['REQUEST_TIME_FLOAT'] ?? microtime(true);
+    register_shutdown_function(static function () use ($start, $pdo, $route, $budget) {
+        $ms = (int) round((microtime(true) - $start) * 1000);
+        $peak = $pdo->peakQueryMs();
+        if (($peak < 250 && $ms < $budget) || $pdo->inTransaction()) {
+            return;
+        }
+        try {
+            $pdo->prepare('INSERT INTO slow_endpoints (day_utc,route,max_query_ms,max_request_ms) VALUES (UTC_DATE(),?,?,?)
+                ON DUPLICATE KEY UPDATE breaches=breaches+1, max_query_ms=GREATEST(max_query_ms,VALUES(max_query_ms)),
+                max_request_ms=GREATEST(max_request_ms,VALUES(max_request_ms))')->execute([$route, $peak, max(0, $ms)]);
+        } catch (Throwable $e) {
+            // The table may not yet exist during deployment. Never affect a response.
+        }
+    });
 }

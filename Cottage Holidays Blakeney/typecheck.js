@@ -28,7 +28,7 @@ const budget = JSON.parse(fs.readFileSync(path.join(DIR, 'tsc-budget.json'), 'ut
 
 // sw.js is a ServiceWorker global scope (webworker lib), the rest are DOM.
 const GROUPS = {
-    app: { files: ['app.js', 'admin.js', 'guest-app.js'], lib: 'es2020,dom' },
+    app: { files: ['app.js', 'admin.js', 'admin-status.js', 'guest-app.js'], lib: 'es2020,dom' },
     sw: { files: ['sw.js'], lib: 'es2020,webworker' },
 };
 

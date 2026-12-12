@@ -17,8 +17,15 @@ check_daily() {
         fail "The heartbeat response is invalid."
 }
 
+verify_outcomes() {
+    jq -e '(.failed // 0) == 0' "$out" >/dev/null || fail "An individual daily job needs attention. Open Manage → Status."
+    jq -e '.restored != false' "$out" >/dev/null || fail "The latest critical data restore could not be confirmed."
+    jq -e '.offsite != false' "$out" >/dev/null || fail "No current encrypted backup was confirmed by the email service."
+}
+
 check_daily
 if jq -e '.completedToday' "$out" >/dev/null; then
+    verify_outcomes
     echo "Daily automation already completed today (UTC)."
     exit 0
 fi
@@ -35,4 +42,5 @@ jq -e '.ok == true and ((.skipped == "already-ran" and .ran == 0) or
     fail "Daily automation returned an unexpected result or a job failed. Check the CHB activity log."
 check_daily
 jq -e '.completedToday' "$out" >/dev/null || fail "Daily automation did not save its heartbeat."
+verify_outcomes
 echo "Daily automation completed and its heartbeat is verified."

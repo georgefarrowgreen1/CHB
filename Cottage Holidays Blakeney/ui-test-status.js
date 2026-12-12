@@ -70,9 +70,12 @@ async function open(browser, base, { checks, width = 390, dark = true, reduced =
   await page.evaluate(() => { isAuthenticated = true; document.body.classList.add('owner-mode'); });
   await page.evaluate(() => window.loadAdminBundle());
   await page.waitForTimeout(500);
+  const loaded = () => page.evaluate(() => performance.getEntriesByType('resource').filter((r) => r.name.includes('/admin-status.js?')).length);
+  if (await loaded()) throw new Error('Status was fetched before opening it');
   await page.evaluate(async () => { await openArea(); settingsOpen('diagnostics'); });
   // The reveal has finished when the hero no longer carries is-revealing.
   await page.waitForFunction(() => { const h = document.getElementById('sp-hero'); return h && !h.classList.contains('is-revealing') && !h.classList.contains('is-checking'); }, null, { timeout: 8000 });
+  if (await loaded() !== 1) throw new Error('Status should be loaded exactly once on demand');
   return { page, runs };
 }
 

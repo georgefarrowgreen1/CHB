@@ -5,6 +5,7 @@
 //
 //      node run-checks.js            what ci.yml defines, the way CI ran it
 //      node run-checks.js --all      also the browser and layout suites when no front-end file changed
+//      node run-checks.js --fast                         checks only (partial)
 //      node run-checks.js --only=smoke-test,test-ical    just those (a job name runs the whole job)
 //      node run-checks.js --skip=layout                  all but those (say so in the PR)
 //      node run-checks.js --list     the plan, without running anything
@@ -50,7 +51,7 @@ const opt = (n) => {
 };
 const ALIAS = { browser: 'browser-core' };
 const names = (n) => (opt(n) || '').split(',').map((s) => s.trim()).filter(Boolean).map((s) => ALIAS[s] || s);
-const ONLY = names('only');
+const ONLY = flag('fast') ? ['checks'] : names('only');
 const SKIP = names('skip');
 const CPUS = Math.max(1, (os.cpus() || []).length);
 
@@ -228,6 +229,9 @@ async function main() {
         if (tracked !== null && untracked !== null) changed = [...tracked.split('\n'), ...untracked.split('\n')].filter(Boolean);
     }
     const feRe = new RegExp(plan.fePattern);
+    if (feRe.test('cron-status.php') || !['status.php', 'admin-status.js', 'app.js'].every((f) => feRe.test('Cottage Holidays Blakeney/' + f))) {
+        throw new Error('CI must match whole front-end file names, including the lazy owner features.');
+    }
     const feChanged = changed === null ? true : changed.some((f) => feRe.test(f));
 
     let todo = [];
@@ -344,7 +348,9 @@ async function main() {
         return g.job === 'checks' ? 100 + plan.gates.indexOf(g) : 1000 + plan.gates.indexOf(g);
     };
     const longPole = todo.filter((g) => g.id === 'ui-tests');
-    const queue = todo.filter((g) => g.id !== 'ui-tests').sort((a, b) => rank(a) - rank(b));
+    // The latency gate needs an uncontended machine, especially on CI-sized hosts.
+    const benchmarks = todo.filter((g) => g.job === 'volume');
+    const queue = todo.filter((g) => g.id !== 'ui-tests' && g.job !== 'volume').sort((a, b) => rank(a) - rank(b));
     const slots = Number(opt('jobs')) > 0 ? Number(opt('jobs')) : longPole.length ? Math.max(1, Math.floor(CPUS / 2)) : CPUS;
 
     const argvOf = (g) => {
@@ -437,6 +443,7 @@ async function main() {
             }
         }),
     ]);
+    for (const g of benchmarks) await runGate(g);
     clearInterval(heartbeat);
     dropDb();
 
@@ -465,7 +472,7 @@ async function main() {
     const ok = !failed.length && !notRun.length;
     // A run that left gates out on purpose is not the gate; say which kind it was.
     let verdict = 'NOT READY TO MERGE';
-    if (ok && ONLY.length) verdict = 'THESE PASSED — a partial run (--only), not enough on its own to merge';
+    if (ok && ONLY.length) verdict = 'THESE PASSED — a partial run (--only or --fast), not enough on its own to merge';
     else if (ok && by('skipped').length) verdict = 'ALL CHECKS PASSED except those skipped — name them in the PR';
     else if (ok) verdict = 'ALL CHECKS PASSED — fine to merge';
     console.log('\n' + verdict);

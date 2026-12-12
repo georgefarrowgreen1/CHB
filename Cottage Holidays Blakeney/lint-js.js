@@ -24,7 +24,7 @@ const path = require('path');
 
 // Browser load order (see index.html): app.js, then guest-app.js; admin.js is
 // fetched on demand but shares the same global scope, so include it too.
-const ORDER = ['app.js', 'admin.js', 'guest-app.js'];
+const ORDER = ['app.js', 'admin.js', 'admin-status.js', 'guest-app.js'];
 
 // Library globals loaded at runtime (not bundled): Leaflet (maps), the Square
 // Web Payments SDK, and onnxruntime-web (`ort` — the Darkstar-C encoder

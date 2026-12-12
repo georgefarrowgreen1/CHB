@@ -519,7 +519,7 @@ $out = autopay_run($TODAY);
 chk('Square off → the pass does nothing and says so', $out['ok'] === false && $out['collected'] === 0);
 
 echo "\n=== 9. Wiring — the helper is not the feature ===\n";
-$cron = file_get_contents(__DIR__ . '/cron.php');
+$cron = file_get_contents(__DIR__ . '/jobs-lib.php');
 chk('the pass runs daily', strpos($cron, 'autopay-run.php?cron=') !== false);
 // Collect BEFORE chasing, or a guest is emailed for money taken ten seconds later.
 chk('...BEFORE the chasers', strpos($cron, 'autopay-run.php') < strpos($cron, 'payments-due.php'));

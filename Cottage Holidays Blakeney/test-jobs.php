@@ -55,9 +55,18 @@ jbk('a failed migration inside a 200 is a failure naming the file', !$m['ok'] &&
 jbk('a non-JSON 2xx body still counts as worked (the old rule)', cron_result_ok(200, null)['ok']);
 
 echo "\n== 3. The wiring ==\n";
+jbk('no retries for a collection, a send, or an ambiguous backup', !job_retryable('autopay-run.php', 500, null)
+    && !job_retryable('pre-arrival.php', 503, null) && !job_retryable('backup.php', 500, []));
+jbk('the backup explicitly stopped before delivery', job_retryable('backup.php', 500, ['retryable' => true]));
+jbk('HTTP success alone cannot certify backup integrity', job_outcome('backup.php', 200, ['verified' => false], '')[0] === 'failed');
+jbk('timeouts and unclear collections need a review', job_outcome('autopay-run.php', 200, ['unknown' => 1], '')[0] === 'uncertain'
+    && job_outcome('pre-arrival.php', 504, [], '')[0] === 'uncertain');
+jbk('an incomplete collection blocks reminders', job_outcome('autopay-run.php', 200, ['truncated' => true], '')[0] === 'uncertain');
+jbk('a switched-off job is shown as skipped', job_outcome('autopay-run.php', 200, ['ok' => false], '')[0] === 'skipped');
+jbk('an HTML error on a successful request is not a completed job', job_outcome('backup.php', 200, null, '<html>')[0] === 'uncertain');
 $src = fn($f) => (string) preg_replace('~^\s*//.*$~m', '', (string) file_get_contents(__DIR__ . '/' . $f));
 $cron = $src('cron.php');
-jbk('cron.php judges each job through cron_result_ok', strpos($cron, 'cron_result_ok($status, $body)') !== false);
+jbk('cron.php judges each job through cron_result_ok', strpos($cron, 'job_outcome(') !== false && strpos($src('jobs-lib.php'), 'cron_result_ok($status, $body)') !== false);
 $dg = $src('owner-digest.php');
 jbk('the digest is due by weekly_due on Mondays, not on the exact day', strpos($dg, "weekly_due((string) content_value('owner-digest-last'), \$today, 1)") !== false && strpos($dg, "date('N') !== 1") === false);
 jbk('…one run at a time', strpos($dg, "GET_LOCK('chb_owner_digest', 0)") !== false);

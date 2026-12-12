@@ -13,6 +13,8 @@
 // ============================================================
 require_once __DIR__ . '/db.php';
 require_once __DIR__ . '/webpush.php';
+require_once __DIR__ . '/jobs-lib.php';
+require_once __DIR__ . '/jobs-store.php';
 require_admin();
 
 $in = body();
@@ -98,7 +100,7 @@ function table_cols($t)
 $bcols = isset($tables['bookings']) ? table_cols('bookings') : [];
 
 // These settings are used by several independent checks on the same page.
-content_prefetch(['apikey-tides', 'google-review-url', 'cron-last-run', 'cron-auth', 'mailbox-poll', 'mail-sent-days', 'backup-passphrase']);
+content_prefetch(['apikey-tides', 'google-review-url', 'cron-last-run', 'cron-auth', 'mailbox-poll', 'mail-sent-days', 'backup-passphrase', 'backup-health']);
 $checks = [];
 function add(&$checks, $cat, $label, $status, $detail, $hint = '', array $extra = [])
 {
@@ -291,6 +293,38 @@ add(
 );
 
 // ---- Daily automation heartbeat -----------------------------------------
+$attempts = [];
+try {
+    $attempts = job_health(db());
+} catch (Throwable $e) {
+    add($checks, 'Automation', 'Job history', 'warn', 'Job records unavailable');
+}
+foreach ($attempts as $job) {
+    $state = $job['state'];
+    $status = match ($state) {
+        'done', 'skipped', 'running' => 'ok',
+        'uncertain', 'blocked' => 'warn',
+        default => 'fail',
+    };
+    $note = ucfirst($state);
+    if ($job['duration_ms'] !== null) {
+        $note .= ' · ' . round($job['duration_ms'] / 1000, 2) . 's';
+    }
+    if ($job['attempts'] > 1) {
+        $note .= ' · ×' . $job['attempts'];
+    }
+    add($checks, 'Automation', $job['label'], $status, $note);
+}
+$backupHealth = content_json('backup-health', []);
+$backupHealth = is_array($backupHealth) ? $backupHealth : [];
+foreach (['lastRestore' => 'Backup restore test', 'lastSent' => 'Encrypted copy sent'] as $key => $label) {
+    $when = strtotime((string) ($backupHealth[$key] ?? ''));
+    $latest = !empty($backupHealth[$key === 'lastSent' ? 'offsite' : 'restoreChecked']);
+    $fresh = $latest && $when && $when > time() - 8 * 86400;
+    add($checks, 'Automation', $label, $fresh ? 'ok' : 'warn',
+        $when ? 'Last ' . gmdate('d M H:i', $when) . ' UTC' : 'Awaiting confirmation');
+}
+
 // The single most important thing to know is silent: is the daily cron running?
 // If it stops, pre-arrival emails, balance chasers, backups and re-invites all
 // quietly stop with it. cron.php stamps 'cron-last-run' on every real run.
@@ -593,11 +627,18 @@ try {
         ->fetch();
     $insights['automation'] = [
         'lastRun' => $cl !== '' ? $cl : null,
-        'jobs' => 11,
+        'jobs' => count(daily_jobs()),
         'recentFails' => (int) ($jf['c'] ?? 0),
     ];
 } catch (\Throwable $e) {
-    $insights['automation'] = ['lastRun' => content_value('cron-last-run') ?: null, 'jobs' => 11, 'recentFails' => 0];
+    $insights['automation'] = ['lastRun' => content_value('cron-last-run') ?: null, 'jobs' => count(daily_jobs()), 'recentFails' => 0];
+}
+$insights['automation']['attempts'] = $attempts;
+try {
+    $insights['slow'] = db()->query('SELECT route, SUM(breaches) AS breaches, MAX(max_query_ms) AS queryMs, MAX(max_request_ms) AS requestMs
+        FROM slow_endpoints WHERE day_utc >= UTC_DATE() - INTERVAL 6 DAY GROUP BY route ORDER BY breaches DESC LIMIT 8')->fetchAll(PDO::FETCH_ASSOC);
+} catch (Throwable $e) {
+    $insights['slow'] = [];
 }
 // 3) Calendar (iCal) sync — connected feeds + imported blocks + last import.
 $feedLists = [];
@@ -739,6 +780,7 @@ try {
     usort($bf, fn($x, $y) => filemtime($y) <=> filemtime($x));
     $passSet = (defined('BACKUP_PASSPHRASE') && strlen((string) BACKUP_PASSPHRASE) >= 12) || strlen((string) content_value('backup-passphrase')) > 0;
     $insights['backup'] = [
+        'health' => $backupHealth,
         'at' => $bf ? date('Y-m-d H:i:s', filemtime($bf[0])) : null,
         'bytes' => $bf ? filesize($bf[0]) : 0,
         'encrypted' => $passSet,
