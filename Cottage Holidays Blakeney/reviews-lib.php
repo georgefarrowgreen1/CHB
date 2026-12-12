@@ -15,7 +15,9 @@ const REVIEW_SUMMARY_TABLES = ['direct_leads', 'guest_reviews', 'guests'];
 // the request URL, and both entry points must use the same hour boundary.
 function reviews_fingerprint(?array $stamps, array $curated): string
 {
-    if ($stamps === null) {
+    // A partially updated host may have yesterday's helper in OPcache.
+    // Bypass the memo and still serve freshly built review figures.
+    if ($stamps === null || !function_exists('chb_payload_code_fp')) {
         return '';
     }
     ksort($stamps);

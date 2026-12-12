@@ -1,7 +1,7 @@
 {
   "comment": "Ceilings for volume-test.js, written by `node volume-test.js --update` from a run with headroom: bytes and rows +10%, statements +2, time x5 (at least 1s), each small change at most 40 restyled elements. Lower a figure when a change brings it down; never raise one to get green without saying in the PR what grew and why.",
   "engine": "mariadb",
-  "measuredOn": "2026-10-22",
+  "measuredOn": "2026-12-12",
   "visitor boot": {
     "bytes": 30120,
     "gz": 8120,
@@ -31,17 +31,17 @@
     "ms": 1000
   },
   "owner boot": {
-    "bytes": 2601750,
-    "gz": 246534,
-    "statements": 23,
-    "rowsRead": 18988,
+    "bytes": 1760000,
+    "gz": 216000,
+    "statements": 26,
+    "rowsRead": 12320,
     "ms": 1000
   },
   "owner boot, parts held": {
     "bytes": 949,
     "gz": 474,
     "statements": 16,
-    "rowsRead": 7178,
+    "rowsRead": 435,
     "ms": 1000
   },
   "owner settings": {
@@ -93,6 +93,20 @@
     "rowsRead": 36254,
     "ms": 1000
   },
+  "owner Payments, repeat": {
+    "bytes": 32514,
+    "gz": 4755,
+    "statements": 13,
+    "rowsRead": 3950,
+    "ms": 1000
+  },
+  "owner analytics, repeat": {
+    "bytes": 4500,
+    "gz": 1250,
+    "statements": 6,
+    "rowsRead": 24,
+    "ms": 1000
+  },
   "owner analytics": {
     "bytes": 4300,
     "gz": 1173,
@@ -117,7 +131,7 @@
   "owner Status": {
     "bytes": 25209,
     "gz": 5361,
-    "statements": 29,
+    "statements": 34,
     "rowsRead": 5979,
     "ms": 1000
   },
@@ -149,10 +163,10 @@
     "restyledByRow": 40
   },
   "owner boot, one booking changed": {
-    "bytes": 60128,
-    "gz": 7787,
+    "bytes": 42500,
+    "gz": 7400,
     "statements": 23,
-    "rowsRead": 18988,
+    "rowsRead": 2200,
     "ms": 1000
   },
   "owner email log, one email sent": {
@@ -170,8 +184,8 @@
     "ms": 1000
   },
   "The back office on five years": {
-    "todayMoney": 2589,
-    "dutyBuilds": 10,
+    "todayMoney": 20,
+    "dutyBuilds": 6,
     "paymentsWrites": 3,
     "paymentsRepeatWrites": 1,
     "restyledAtRest": 10,

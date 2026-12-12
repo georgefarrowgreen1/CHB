@@ -26,7 +26,7 @@ const CHECKS_WARN = CHECKS_OK.map((c) => (c.label === 'Daily jobs (cron)' ? { ..
 const today = d(0);
 const INS = {
   issues: { warn7d: 4 },
-  automation: { lastRun: today + ' 03:02:00', jobs: 11, recentFails: 0, days: [1, 1, 1, 1, 1, 1, 1] },
+  automation: { history: [{ day: today, state: 'completed', origin: 'host', time: '03:02' }, { day: d(-1), state: 'missed' }], lastRun: today + ' 03:02:00', jobs: 11, recentFails: 0, days: [1, 1, 1, 1, 1, 1, 1] },
   ical: { feeds: 2, blocks: 10, lastImport: today + ' 09:00:00', recentErrors: 0, days: [4, 4, 4, 4, 4, 4, 4], cottages: 2,
     list: [{ cottage: 'Jollyboat', source: 'airbnb', ok: true, at: today + ' 09:00:00', events: 3 }, { cottage: 'Pimpernel', source: 'booking', ok: true, at: today + ' 09:00:00', events: 1 }] },
   email: { fails7d: 0, sent7d: 31, days: [2, 5, 3, 6, 4, 7, 4] },
@@ -46,10 +46,18 @@ async function open(browser, base, { checks, width = 390, dark = true, reduced =
   const page = await browser.newPage({ viewport: { width, height: 900 }, reducedMotion: reduced ? 'reduce' : 'no-preference' });
   page.on('pageerror', (e) => { console.log('  PAGEERR:', e.message); fails++; });
   await page.addInitScript((dk) => { if (navigator.serviceWorker) navigator.serviceWorker.register = () => new Promise(() => {}); try { localStorage.setItem('chb-theme', dk ? 'dark' : 'light'); } catch (e) {} }, dark);
-  const runs = { n: 0 };
+  const runs = { n: 0, jobs: [] };
   await page.route(/\.php/, (route) => {
     const url = route.request().url();
     const json = (o) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(o) });
+    if (url.includes('/cron.php')) {
+      const body = route.request().postDataJSON();
+      runs.jobs.push(body);
+      return json(body.action === 'preview' ? { ok: true, day: today, remaining: [
+        { label: 'Calendar import', state: 'failed', retry: 52 },
+        { label: 'Automatic balance collections', state: 'uncertain', retry: 0 },
+      ] } : { ok: true, failed: 0, ran: 1 });
+    }
     if (url.includes('diagnostics.php')) {
       let b = {}; try { b = JSON.parse(route.request().postData() || '{}'); } catch (e) {}
       if (b.action === 'test_email') return json({ ok: true, to: 'owner@example.com' });
@@ -148,6 +156,20 @@ async function open(browser, base, { checks, width = 390, dark = true, reduced =
     ok(s4.off > 0 && s4.off < 214, `the ring is short by what failed (${s4.off})`);
     ok(s4.need.join() === 'Daily jobs (cron)' && s4.fix, 'the failure is under Needs a look, with Fix safe issues');
     ok(s4.auto === '✕ 1', `its system wears it too (${s4.auto})`);
+    await page.click('[data-act="spJobPreview"]');
+    await page.waitForSelector('#sp-outstanding [data-act="spRetryJob"]');
+    const controls = page.locator('#sp-outstanding button');
+    ok(runs.jobs.length === 1 && runs.jobs[0].action === 'preview', 'Preview makes one read without running jobs');
+    ok(await controls.count() === 1 && (await controls.first().evaluate((e) => e.closest('.sp-item').textContent)).includes('Calendar import'), 'The uncertain collection has no retry control');
+    ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Preview fits on a phone');
+    await page.evaluate(() => { window.glassConfirm = async () => false; });
+    await controls.first().click();
+    ok(runs.jobs.length === 1, 'Cancelling leaves the attempt alone');
+    await page.evaluate(() => { window.glassConfirm = async () => true; });
+    await controls.first().click();
+    await page.waitForFunction(() => !document.querySelector('#sp-outstanding button'));
+    ok(runs.jobs.length === 2 && runs.jobs[1].action === 'retry' && runs.jobs[1].day === today && runs.jobs[1].attempt === 52 && runs.jobs[1].confirm === true,
+      'An explicit confirmation sends exactly the selected attempt');
     await page.close();
 
     console.log('§5 reduced motion — the answer, no reveal; light theme');

@@ -40,17 +40,18 @@ const ok = (b, m) => { console.log(`  ${b ? '✓' : '✗'} ${m}`); if (!b) fails
     return json({ ok: true, events: [], logs: {}, results: [], threads: [], enquiries: [], reviews: [], photos: [], value: null, corpus: [] });
   });
   await page.goto(`${base}/index.html`, { waitUntil: 'networkidle' });
+  await require('./ui-test-lib').bootVerdict(page);
   await page.evaluate(async () => { isAuthenticated = true; document.body.classList.add('owner-mode'); await window.loadAdminBundle(); });
   await page.evaluate(() => loadData()); await page.waitForTimeout(400);
-  await page.evaluate(() => nav('view-backoffice')); await page.waitForTimeout(500);
+  await page.evaluate(async () => { nav('view-backoffice'); await initBackOffice(); });
 
   // 1) Repeat guest's hub leads with the intel card. (Loaded booking ids are
   // client-prefixed, so resolve Alice's SECOND stay from the data.)
   await page.evaluate(() => {
     const b = dbBookings.jollyboat.filter((x) => x.email === 'a@x.co').sort((a, z) => a.checkIn.localeCompare(z.checkIn))[1];
-    openBookingHub(b.id);
+    return openBookingHub(b.id);
   });
-  await page.waitForTimeout(500);
+  await page.waitForSelector('#hub-intel-card', { state: 'attached', timeout: 8000 });
   let card = await page.evaluate(() => {
     const c = document.getElementById('hub-intel-card');
     return c ? c.textContent : null;

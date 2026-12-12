@@ -7,11 +7,40 @@
 // the window properties when the bundle loads. Deploy checklist: bump ADMIN_V
 // whenever admin.js changes (it is the ?v= cache-buster).
 // ============================================================
-const ADMIN_BUNDLE_V = 811;
+const ADMIN_BUNDLE_V = 812;
 // admin.css is the owner-only stylesheet, split out of app.css so guests never
 // download it. Injected here (not a static <link>) and version-stamped on its
 // own — bump when admin.css changes. Kept OUT of the sw.js CORE precache.
 const ADMIN_CSS_V = 422;
+// Each immutable script installs its own functions. A failed download
+// releases its promise so the next explicit tap can try again.
+/** @type {Map<string, Promise<any>>} */
+const chbFeatures = new Map();
+/** @type {Map<string, any>} */
+const chbFeatureExports = new Map();
+function chbFeature(path, name, context, args) {
+    let promise = chbFeatures.get(path);
+    if (!promise) {
+        promise = new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            script.src = path;
+            script.onload = () => {
+                const api = chbFeatureExports.get(path);
+                if (api) resolve(api);
+                else reject(new Error('Feature unavailable. Refresh and try again.'));
+            };
+            script.onerror = () => reject(new Error('Unable to load this screen. Check your connection.'));
+            document.head.appendChild(script);
+        }).catch((e) => {
+            chbFeatures.delete(path);
+            toast(e.message, 'error');
+            throw e;
+        });
+        chbFeatures.set(path, promise);
+    }
+    return promise.then((api) => api[name].apply(context, args));
+}
+
 function ensureAdminCss() {
     if (document.getElementById('admin-css')) return Promise.resolve();
     return new Promise((resolve) => {
@@ -2069,6 +2098,7 @@ function mapBookingFromApi(row) {
     const b = {
         id: 'b' + row.id, // keep string id form used by bookingRef etc.
         dbId: parseInt(row.id, 10), // numeric id for API calls
+        archivedFacts: !!row.archived_facts,
         preArrivalSent: row.pre_arrival_sent || null,
         // Review mode: the daily job marked this email ready and is WAITING for
         // the owner (migration-114). Distinct from preArrivalSent — one is
@@ -2340,6 +2370,7 @@ window.addEventListener('pagehide', flushDwell);
 // the load, layout shift x1000. Nothing personal: the server reads whose page it was from the
 // session; the place is home, a cottage or other. A figure that happened after the page was
 // first hidden is not sent (a background tab's paint says nothing about speed).
+const perfLandingPath = location.pathname;
 const __perf = { sent: false, hid: Infinity, fcp: null, lcp: null, shown: null, ready: null, lcpDone: false, cls: { max: 0, win: 0, a: 0, b: 0 }, ints: new Map(), ok: {} };
 function chbPerfMark(k) {
     if (__perf[k] == null) __perf[k] = Math.round(performance.now());
@@ -2397,7 +2428,9 @@ function chbPerfSend() {
             put('shown', before(early ? P.fcp : P.shown), 60000);
             put('ready', before(P.ready), 120000);
             if (P.ok['layout-shift']) put('cls', Math.round(P.cls.max * 1000), 10000);
-            out.land = location.pathname === '/' ? 'h' : /^\/cottages\//.test(location.pathname) ? 'c' : 'o';
+            out.land = perfLandingPath === '/' ? 'h' : /^\/cottages\//.test(perfLandingPath) ? 'c' : 'o';
+            const match = /^\/cottages\/([a-z0-9-]+)\/?$/i.exec(perfLandingPath);
+            if (match && Object.prototype.hasOwnProperty.call(SLUG_TO_KEY, match[1])) out.cottage = SLUG_TO_KEY[match[1]];
             out.early = early;
             out.pwa = !!(/** @type {any} */ (navigator).standalone || matchMedia('(display-mode: standalone)').matches);
         } else if (P.cls.max > 0) put('cls', Math.round(P.cls.max * 1000), 10000);
@@ -6302,8 +6335,9 @@ function gbSeg(v) {
 // colour stands in when there is no photo.
 function gbPhotoHtml(propKey) {
     const img = (propertyContent[propKey] && propertyContent[propKey].images && propertyContent[propKey].images[0]) || '';
+    const px = Math.min(900, (window.innerWidth > 760 ? 320 : window.innerWidth) * (window.devicePixelRatio || 1));
     const safe = chbCssUrl(img);
-    return `<div class="gb2-photo" style="--gbp:var(--prop-${escapeHtml(propKey)}, var(--accent));${img ? `background-image:url('${escapeHtml(safe)}'), var(--gbp-grad);` : ''}" aria-hidden="true"></div>`;
+    return `<div class="gb2-photo" style="--gbp:var(--prop-${escapeHtml(propKey)}, var(--accent));${img ? `background-image:url('${escapeHtml(chbCssUrl(resizedUrl(safe, px)))}'), var(--gbp-grad);` : ''}" aria-hidden="true"></div>`;
 }
 function gbCottagePicksHtml() {
     const keys = typeof liveCottageKeys === 'function' ? liveCottageKeys() : Object.keys(propertyMeta || {});
@@ -12348,11 +12382,22 @@ async function loadData(held) {
                     : fromPhone ? null : await apiGet('bookings.php');
             if (!src) return;
             const { bookings } = src;
+            // Carry calculations across a refresh, never the booking object
+            // itself. chbMoneyOf rechecks every mutable input on first use.
+            const prices = new Map();
             Object.keys(dbBookings).forEach((k) => {
+                (dbBookings[k] || []).forEach((old) => {
+                    const memo = __chbMoney.get(old);
+                    if (memo && old.dbId) prices.set(String(old.dbId), memo);
+                });
                 dbBookings[k] = [];
             });
             (bookings || []).forEach((row) => {
                 const b = mapBookingFromApi(row);
+                const price = prices.get(String(b.dbId));
+                if (price && b.agreedPrice && JSON.stringify(price.ap) === JSON.stringify(b.agreedPrice)) {
+                    __chbMoney.set(b, { ...price, ap: b.agreedPrice });
+                }
                 // Seed the key for owner-added cottages (mirrors the blocks task
                 // below) — otherwise their bookings are silently dropped from
                 // the whole back office (calendar, Today, Money, clash checks).
@@ -15441,17 +15486,19 @@ document.addEventListener('input', (e) => {
         __enqDraftTimer = setTimeout(enquireDraftSave, 400);
     }
 });
+let enquiryOpenKey = '';
 function openEnquireModal() {
     const key = activeFrontProperty;
     if (!key) return;
     try {
+        enquiryOpenKey = key;
         trackEvent('enquiry_open', key);
     } catch (e) {}
     const img =
         (propertyContent[key] && propertyContent[key].images && propertyContent[key].images[0]) ||
         '';
     const imgEl = document.getElementById('enq-sum-img');
-    if (imgEl) imgEl.style.backgroundImage = img ? `url('${chbCssUrl(img)}')` : '';
+    if (imgEl) imgEl.style.backgroundImage = img ? `url('${chbCssUrl(resizedUrl(img, 320))}')` : '';
     const nameEl = document.getElementById('enq-sum-name');
     if (nameEl) nameEl.innerText = (propertyMeta[key] && propertyMeta[key].name) || key;
     const rateEl = document.getElementById('enq-sum-rating');
@@ -15484,6 +15531,8 @@ function openEnquireModal() {
 function closeEnquireModal() {
     const m = document.getElementById('enquire-modal');
     if (!m || !m.classList.contains('open')) return; // defensive close of an already-closed modal — no history side-effects
+    if (enquiryOpenKey && !m.querySelector('button.is-busy')) trackEvent('enquiry_closed', enquiryOpenKey);
+    enquiryOpenKey = '';
     overlayHistConsume(); // eat the overlay's history entry (no-op if Back closed it)
     chbCloseOverlay(m);
 }
@@ -20057,6 +20106,7 @@ async function submitEnquiry(propKey) {
             submitBtn.textContent = origSubmitLabel;
         }
     }
+    enquiryOpenKey = '';
     enqStepsEnd(true);
     // The enquiry is IN: cancel the queued draft save + sync now. The account
     // step below returns early, and a sync still armed from the last keystroke
@@ -22351,7 +22401,7 @@ const CHB_SK_CARD = '<div class="card glass-panel sk-card"><div class="skeleton 
 // the file short, the footer keeps showing "—" instead of this number.
 // Bump the value whenever a new version is shipped.
 (function () {
-    const BUILD = 'chbarch261212r3';
+    const BUILD = 'chbarch261212r4';
     /** @type {any} */ (window).__BUILD = BUILD; // exposed so the version watcher can detect new releases
     const el = document.getElementById('build-stamp');
     if (el) el.textContent = BUILD;

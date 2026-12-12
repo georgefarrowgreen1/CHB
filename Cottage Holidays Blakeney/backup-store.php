@@ -1,9 +1,10 @@
 <?php
-// ---- Build one INSERT-complete SQL dump of every table ----
-function chb_dump_sql(PDO $pdo, array &$batches): string
+// Keep only one batch and the hashes of batches selected for rehearsal.
+// The compressed stream and the full SQL digest are produced together.
+function chb_dump_sql(PDO $pdo, array &$batches, callable $emit, bool $all): void
 {
     $batches = [];
-    $out =
+    $emit(
         "-- Cottage Holidays Blakeney database backup\n-- Created " .
         date('c') .
         "\n" .
@@ -11,7 +12,7 @@ function chb_dump_sql(PDO $pdo, array &$batches): string
         // correctly under a mode WITHOUT NO_BACKSLASH_ESCAPES: restored where that
         // mode is on, a guest's \' would end the string early and the rest of their
         // text would run as SQL. The dump states its own mode, as mysqldump does.
-        "SET NAMES utf8mb4;\nSET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='NO_AUTO_VALUE_ON_ZERO';\nSET FOREIGN_KEY_CHECKS=0;\n\n";
+        "SET NAMES utf8mb4;\nSET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='NO_AUTO_VALUE_ON_ZERO';\nSET FOREIGN_KEY_CHECKS=0;\n\n");
     $tables = $pdo->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN);
     foreach ($tables as $t) {
         $tq = '`' . str_replace('`', '``', $t) . '`';
@@ -20,81 +21,102 @@ function chb_dump_sql(PDO $pdo, array &$batches): string
         if ($createSql === '') {
             continue;
         } // e.g. a VIEW — skip rather than break restore
-        $out .= "DROP TABLE IF EXISTS {$tq};\n{$createSql};\n";
-        if (in_array($t, ['bookings', 'properties', 'payments', 'guests'], true)) {
+        $emit("DROP TABLE IF EXISTS {$tq};\n{$createSql};\n");
+        if ($all || in_array($t, ['bookings', 'properties', 'payments', 'guests'], true)) {
             $batches[$t] = [];
         }
-        $st = $pdo->query("SELECT * FROM {$tq}");
-        $cols = null;
         $batch = [];
-        while ($row = $st->fetch(PDO::FETCH_ASSOC)) {
-            if ($cols === null) {
-                $cols = '(`' . implode('`,`', array_map(fn($c) => str_replace('`', '``', $c), array_keys($row))) . '`)';
+        $cols = null;
+        $size = 0;
+        $flush = static function () use (&$batch, &$size, &$cols, &$batches, $t, $tq, $emit) {
+            if (!$batch) {
+                return;
             }
-            $vals = array_map(fn($v) => $v === null ? 'NULL' : $pdo->quote((string) $v), array_values($row));
-            $batch[] = '(' . implode(',', $vals) . ')';
-            if (count($batch) >= 200) {
-                $insert = "INSERT INTO {$tq} {$cols} VALUES\n" . implode(",\n", $batch) . ";\n";
-                if (isset($batches[$t])) {
-                    $batches[$t][] = [strlen($out), strlen($insert), count($batch)];
-                }
-                $out .= $insert;
-                $batch = [];
-            }
-        }
-        if ($batch) {
             $insert = "INSERT INTO {$tq} {$cols} VALUES\n" . implode(",\n", $batch) . ";\n";
+            $offset = $emit($insert);
             if (isset($batches[$t])) {
-                $batches[$t][] = [strlen($out), strlen($insert), count($batch)];
+                $batches[$t][] = [$offset, strlen($insert), count($batch), hash('sha256', $insert)];
             }
-            $out .= $insert;
-        }
-        $out .= "\n";
-    }
-    return $out . "SET FOREIGN_KEY_CHECKS=1;\nSET SQL_MODE=@OLD_SQL_MODE;\n";
-}
-
-// Only ever replay batches produced in this request. No SQL is taken from
-// disk or a request. CREATE ... SELECT removes triggers, indexes and foreign
-// keys, so this tests the critical data, not a full schema recovery.
-function chb_restore_check(PDO $pdo, string $sql, array $batches): bool
-{
-    foreach (['bookings', 'guests', 'payments', 'properties'] as $table) {
-        if (!isset($batches[$table])) {
-            throw new RuntimeException('Missing critical table in snapshot.');
-        }
-        $tmp = 'chb_restore_' . bin2hex(random_bytes(10));
+            $batch = [];
+            $size = 0;
+        };
+        $st = $pdo->query("SELECT * FROM {$tq}");
         try {
-            $pdo->exec("CREATE TEMPORARY TABLE `$tmp` AS SELECT * FROM `$table` WHERE 1=0");
-        } catch (PDOException $e) {
-            if (in_array((int) ($e->errorInfo[1] ?? 0), [1044, 1142], true)) {
-                return false; // hosting plan disallows temporary tables
-            }
-            throw $e;
-        }
-        try {
-            $prefix = "INSERT INTO `$table` ";
-            $count = 0;
-            foreach ($batches[$table] as [$offset, $length, $rows]) {
-                $insert = substr($sql, $offset, $length);
-                if (!str_starts_with($insert, $prefix) ||
-                    $pdo->exec("INSERT INTO `$tmp` " . substr($insert, strlen($prefix))) !== $rows) {
-                    throw new RuntimeException('Could not replay the snapshot.');
+            while ($row = $st->fetch(PDO::FETCH_ASSOC)) {
+                $cols ??= '(`' . implode('`,`', array_map(fn($c) => str_replace('`', '``', $c), array_keys($row))) . '`)';
+                $vals = array_map(fn($v) => $v === null ? 'NULL' : $pdo->quote((string) $v), array_values($row));
+                $line = '(' . implode(',', $vals) . ')';
+                $batch[] = $line;
+                $size += strlen($line);
+                if (count($batch) >= 200 || $size >= 524288) {
+                    $flush();
                 }
-                $count += $rows;
             }
-            if ((int) $pdo->query("SELECT COUNT(*) FROM `$tmp`")->fetchColumn() !== $count) {
-                throw new RuntimeException('Restored row count did not match the snapshot.');
-            }
+            $flush();
         } finally {
-            $pdo->exec("DROP TEMPORARY TABLE `$tmp`");
+            $st->closeCursor();
         }
+        $emit("\n");
     }
-    return true;
+    $emit("SET FOREIGN_KEY_CHECKS=1;\nSET SQL_MODE=@OLD_SQL_MODE;\n");
 }
 
-// ---- Write the gzipped dump into backups/, rotating out the oldest ----
-function chb_backup_write($dir)
+// Read forward through the verified gzip in dump order. A statement is
+// replayable only if its digest matches one produced in this very request.
+// LIKE copies indexes. Foreign keys and triggers require the separate
+// empty-schema rehearsal in the integration suite.
+function chb_restore_check(PDO $pdo, string $file, array $batches): bool
+{
+    if (array_diff(['bookings', 'guests', 'payments', 'properties'], array_keys($batches))) {
+        throw new RuntimeException('Missing critical table in snapshot.');
+    }
+    $stream = gzopen($file, 'rb');
+    if (!$stream) {
+        throw new RuntimeException('Cannot reopen the snapshot.');
+    }
+    try {
+        foreach ($batches as $table => $records) {
+            $name = '`' . str_replace('`', '``', $table) . '`';
+            $tmp = 'chb_restore_' . bin2hex(random_bytes(10));
+            try {
+                $pdo->exec("CREATE TEMPORARY TABLE `$tmp` LIKE $name");
+            } catch (PDOException $e) {
+                if (in_array((int) ($e->errorInfo[1] ?? 0), [1044, 1142], true)) {
+                    return false;
+                }
+                // InnoDB temporary tables cannot have FULLTEXT indexes.
+                // Exercise their data here and the real indexes in the
+                // isolated empty-database rehearsal.
+                if ((int) ($e->errorInfo[1] ?? 0) !== 1796) {
+                    throw $e;
+                }
+                $pdo->exec("CREATE TEMPORARY TABLE `$tmp` AS SELECT * FROM $name WHERE 1=0");
+            }
+            try {
+                $prefix = "INSERT INTO $name ";
+                $count = 0;
+                foreach ($records as [$offset, $length, $rows, $digest]) {
+                    $insert = gzseek($stream, $offset) === 0 ? gzread($stream, $length) : false;
+                    if (!$insert || !hash_equals($digest, hash('sha256', $insert)) || !str_starts_with($insert, $prefix)
+                        || $pdo->exec("INSERT INTO `$tmp` " . substr($insert, strlen($prefix))) !== $rows) {
+                        throw new RuntimeException('Could not replay the snapshot.');
+                    }
+                    $count += $rows;
+                }
+                if ((int) $pdo->query("SELECT COUNT(*) FROM `$tmp`")->fetchColumn() !== $count) {
+                    throw new RuntimeException('Restored row count did not match the snapshot.');
+                }
+            } finally {
+                $pdo->exec("DROP TEMPORARY TABLE `$tmp`");
+            }
+        }
+        return true;
+    } finally {
+        gzclose($stream);
+    }
+}
+
+function chb_backup_write($dir, bool $full = false)
 {
     if (!is_dir($dir)) {
         @mkdir($dir, 0755, true);
@@ -109,33 +131,43 @@ function chb_backup_write($dir)
     }
     $batches = [];
     $pdo = db();
-    // Read a consistent snapshot even if a new booking lands mid-dump.
-    $pdo->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
-    $pdo->beginTransaction();
-    try {
-        $sql = chb_dump_sql($pdo, $batches);
-        $pdo->commit();
-    } catch (Throwable $e) {
-        if ($pdo->inTransaction()) {
-            $pdo->rollBack();
-        }
-        throw $e;
-    }
     $file = $dir . '/chb-backup-' . date('Ymd-His') . '.sql.gz';
     $tmp = $file . '.part';
     try {
-        $compressed = gzencode($sql, 9);
-        if ($compressed === false || @file_put_contents($tmp, $compressed) !== strlen($compressed)) {
-            return ['ok' => false, 'error' => 'Could not write the full backup.'];
+        $stream = gzopen($tmp, 'wb6');
+        if (!$stream) {
+            return ['ok' => false, 'error' => 'Could not write the backup.'];
         }
-        unset($compressed);
+        $hash = hash_init('sha256');
+        $position = 0;
+        $emit = static function (string $chunk) use ($hash, &$position, $stream): int {
+            $offset = $position;
+            if (gzwrite($stream, $chunk) !== strlen($chunk)) {
+                throw new RuntimeException('Incomplete backup write.');
+            }
+            hash_update($hash, $chunk);
+            $position += strlen($chunk);
+            return $offset;
+        };
+        $buffered = $pdo->getAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY);
+        try {
+            $pdo->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY, false);
+            $pdo->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+            $pdo->beginTransaction();
+            chb_dump_sql($pdo, $batches, $emit, $full);
+            $pdo->commit();
+        } finally {
+            gzclose($stream);
+            $pdo->setAttribute(PDO::MYSQL_ATTR_USE_BUFFERED_QUERY, $buffered);
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+        }
         $verify = chb_backup_verify($tmp);
-        if (!$verify['ok'] || $verify['sha256'] !== hash('sha256', $sql)) {
+        if (!$verify['ok'] || $verify['sha256'] !== hash_final($hash)) {
             return ['ok' => false, 'error' => $verify['error'] ?? 'Backup contents did not match.'];
         }
-        // Only test the freshly generated statements after the saved bytes
-        // matched exactly. Never read an uploaded SQL file into this path.
-        $restored = chb_restore_check($pdo, $sql, $batches);
+        $restored = chb_restore_check($pdo, $tmp, $batches);
         if (!@rename($tmp, $file)) {
             return ['ok' => false, 'error' => 'Could not publish the verified backup.'];
         }
@@ -179,7 +211,7 @@ function chb_uploads_files()
     $files = [];
     $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
     foreach ($it as $f) {
-        if ($f->isFile()) {
+        if ($f->isFile() && !$f->isLink()) {
             $files[] = $f->getPathname();
         }
     }

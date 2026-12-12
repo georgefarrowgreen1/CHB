@@ -154,7 +154,19 @@ function money_items(array $list): array
 route_actions([
     'summary' => function ($in) {
         $year = money_tax_year(time());
-        $report = money_report($year);
+        // Only this projection can be reused. Expenses and activity stay live.
+        require_once __DIR__ . '/sync-store.php';
+        $revision = !empty($in['snapshot']) ? sync_versions(db()) : null;
+        if ($revision !== null) {
+            try {
+                $revision['settings'] = db()->query("SELECT item_key, MD5(item_value) FROM content WHERE item_key IN
+                    ('square-bank','square-payouts','sweep-balance','sweep-moved','sweep-landed','square-location') ORDER BY item_key")->fetchAll(PDO::FETCH_KEY_PAIR);
+            } catch (Throwable $e) {
+                $revision = null;
+            }
+        }
+        $report = $revision === null ? money_report($year)
+            : cached_report('accounts-' . $year, $revision, 30, fn() => money_report($year));
         $liab = is_array($report['deposit_liability'] ?? null) ? $report['deposit_liability'] : [];
         $po = is_array($liab['payouts'] ?? null) ? $liab['payouts'] : [];
         $items = is_array($po['items'] ?? null) ? $po['items'] : [];
@@ -174,9 +186,9 @@ route_actions([
             'bank_items' => money_items($items['inBank'] ?? []),
             // the WHOLE stored record of moved-out marks, which the page amends and
             // saves back (the payouts-lib rule: never rebuild it from visible rows)
-            'moved_map' => $po['movedMap'] ?? (object) [],
+            'moved_map' => (object) ($po['movedMap'] ?? []),
             // the owner's "it's in my bank" marks, amended whole and saved back the same way
-            'landed_map' => $po['landedMap'] ?? (object) [],
+            'landed_map' => (object) ($po['landedMap'] ?? []),
             'way_items' => money_items(array_merge($items['onWay'] ?? [], $items['unknown'] ?? [])),
             'books' => money_books($report, money_year_expenses($year), $year),
             'years' => $report['years'] ?? [$year],

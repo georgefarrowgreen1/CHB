@@ -479,7 +479,7 @@ function analytics_summary($days, array $opt = [])
         }
 
         // In-page events (the conversion funnel within the site).
-        $events = ['book_click' => 0, 'enquiry_open' => 0, 'enquiry_submit' => 0, 'pay_start' => 0];
+        $events = ['book_click' => 0, 'enquiry_open' => 0, 'enquiry_closed' => 0, 'enquiry_submit' => 0, 'pay_start' => 0];
         foreach (pv_keyed($cur, 'e') as $r) {
             if (isset($events[$r['k']])) {
                 $events[$r['k']] = $r['c'];

@@ -7286,6 +7286,12 @@ it_check('§92 the later backup check and a late host run both skip the complete
     && @file($work . '/daily/runs', FILE_IGNORE_NEW_LINES) === $scripts92[1]);
 $attemptCount92 = (int) $rootDb->query("SELECT COUNT(*) FROM job_attempts WHERE duration_ms IS NOT NULL AND state='done'")->fetchColumn();
 it_check('§92 every scheduled job has a timed result', $attemptCount92 === count(daily_jobs()));
+$preview92 = http($adm83, 'POST', '/cron.php', ['action' => 'preview']);
+it_check('§92 owner preview does not run any jobs', ($preview92['json']['remaining'] ?? null) === []
+    && @file($work . '/daily/runs', FILE_IGNORE_NEW_LINES) === $scripts92[1], (string) $preview92['code']);
+$charge92 = (int) $rootDb->query("SELECT id FROM job_attempts WHERE script='autopay-run.php'")->fetchColumn();
+$refuse92 = http($adm83, 'POST', '/cron.php', ['action' => 'retry', 'attempt' => $charge92, 'confirm' => true, 'day' => gmdate('Y-m-d')]);
+it_check('§92 the owner cannot replay a collection from the retry control', $refuse92['code'] === 409, (string) $refuse92['code']);
 // Simulate a process that stopped during collection, before reminders or backup.
 $rootDb->exec("DELETE FROM content WHERE item_key='cron-last-run'");
 $rootDb->exec("UPDATE job_attempts SET state='running', finished_at=NULL WHERE script='autopay-run.php'");
@@ -7298,7 +7304,7 @@ $backup92 = $mailProbe(<<<'PHP'
 require_once __DIR__ . '/backup-store.php';
 $dir = __DIR__ . '/test-snapshots';
 $before = db()->query("SELECT COUNT(*) FROM bookings")->fetchColumn();
-$b = chb_backup_write($dir);
+$b = chb_backup_write($dir, true);
 file_put_contents($dir . '/bad.part', gzencode("CREATE TABLE missing (id int);\nSET FOREIGN_KEY_CHECKS=1;\nSET SQL_MODE=@OLD_SQL_MODE;\n"));
 echo "\n" . json_encode(['checked' => !empty($b['restored']) && !empty($b['verify']['ok']),
     'unchanged' => $before === db()->query("SELECT COUNT(*) FROM bookings")->fetchColumn(),
@@ -7617,6 +7623,47 @@ $rootDb->exec("INSERT INTO payments (booking_id, kind, amount, status, square_pa
 $rootDb->exec("INSERT INTO guest_registrations (booking_id, party_enc, guest_count, submitted_at) VALUES ($bk97, '', 2, NOW())");
 $rootDb->exec("INSERT INTO guest_ratings (booking_id, overall, rated_at) VALUES ($bk97, 4, NOW())");
 $rootDb->prepare("INSERT INTO guests (name, email, phone, address, postcode, password_hash, email_verified_at, avatar) VALUES ('Finger Ninetyseven', 'fp97@example.com', '', '', '', '', NOW(), ?)")->execute([str_repeat('ab', 16) . '.jpg']);
+// A second connection edits data behind the first phone, including a
+// rolled-back change and the removal of the only member of a bucket.
+$readSync = static function (array $held = []) use ($adm83) {
+    $claim = [];
+    foreach ($held['bookings']['bh'] ?? [] as $key => $digest) {
+        $claim[] = $key . '.' . $digest;
+    }
+    $suffix = $held ? '&have=bookings.' . $held['hashes']['bookings'] . '&haveb=' . rawurlencode('32:' . implode(',', $claim)) : '';
+    return http($adm83, 'GET', '/admin-bootstrap.php?sync=1' . $suffix)['json'];
+};
+$phone = $readSync();
+it_check('§97 the current phone reuses its bookings', !empty($readSync($phone)['bookings']['same']));
+$rootDb->beginTransaction();
+$rootDb->exec("UPDATE bookings SET adults=4 WHERE id=$bk97");
+$rootDb->rollBack();
+it_check('§97 rollback restores the change cursor too', !empty($readSync($phone)['bookings']['same']));
+$rootDb->exec("UPDATE guest_ratings SET overall=5 WHERE booking_id=$bk97");
+$changes = $readSync($phone)['bookings'];
+$rowsById = array_column($changes['bookings'], null, 'id');
+it_check('§97 a second device changes only one range, including the joined rating', !empty($changes['delta']) && count($rowsById) <= 32 && ($rowsById[$bk97]['gr_overall'] ?? 0) === 5);
+$other = $readSync();
+$rootDb->exec("UPDATE payments SET amount=101 WHERE square_payment_id='sq_fp97'");
+it_check('§97 a payment write invalidates the booking even without a booking edit', !empty($readSync($other)['bookings']['delta']));
+$extra = 32 * (intdiv($bk97, 32) + 2);
+$rootDb->prepare("INSERT INTO bookings (id,prop_key,name,email,check_in,check_out,adults,children,payment)
+    VALUES (?,?,'Old stay','other97@example.com',?,?,2,0,'paid')")->execute([$extra, $propKey, $ukPlus(-80), $ukPlus(-79)]);
+$beforeDelete = $readSync();
+$byId = array_column($beforeDelete['bookings']['bookings'], null, 'id');
+$facts = http($adm83, 'POST', '/bookings.php', ['action' => 'hub_bundle', 'archivedFacts' => true, 'id' => $extra]);
+it_check('§97 old compliance details load with an individual stay', !empty($byId[$extra]['archived_facts'])
+    && !isset($byId[$extra]['reg_count']) && isset($facts['json']['facts']['regCount']));
+$rootDb->exec("DELETE FROM bookings WHERE id=$extra");
+$deleted = $readSync($beforeDelete)['bookings'];
+it_check('§97 a deleted range disappears from the next manifest', !empty($deleted['delta']) && !isset($deleted['bh'][intdiv($extra, 32)])
+    && $deleted['n'] === $beforeDelete['bookings']['n'] - 1);
+$rootDb->exec('DROP TRIGGER IF EXISTS chb_sync1_guest_ratings_update');
+$legacy = $readSync();
+it_check('§97 a missing trigger restores the full checksum reader', !isset(array_column($legacy['bookings']['bookings'], null, 'id')[$bk97]['archived_facts'])
+    && $legacy['hashes']['bookings'] !== $other['hashes']['bookings']);
+$install97 = $mailProbe("require_once __DIR__ . '/sync-store.php'; echo json_encode(sync_install(db()));");
+it_check('§97 repair reinstalls tracking after invalidating old claims', $install97 === true && empty($readSync($other)['bookings']['same']));
 $memo97 = function () use ($rootDb) {
     $v = json_decode((string) $rootDb->query("SELECT item_value FROM content WHERE item_key = 'payload-memo'")->fetchColumn(), true);
     return is_array($v['bookings'] ?? null) ? $v['bookings'] : ['fp' => '', 'h' => ''];

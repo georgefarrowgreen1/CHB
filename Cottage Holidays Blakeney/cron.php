@@ -30,6 +30,9 @@ if (!$isCron) {
     // the whole automation (guest emails and all) via their session. The scheduler
     // authorises with the job key above and is unaffected.
     require_admin();
+    if (!admin_can('owner')) {
+        json_out(['error' => 'Owner access required.'], 403);
+    }
     if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
         json_out(['error' => 'Run this from the back office, or use the daily jobs\' address from Manage → Status.'], 405);
     }
@@ -66,7 +69,31 @@ $keyInAddress = false;
 $jobs = daily_jobs();
 require_once __DIR__ . '/jobs-store.php';
 $jobDay = gmdate('Y-m-d');
-$origin = !$isCron ? 'owner' : ($fallback ? 'github' : 'host');
+$origin = !$isCron ? 'recovery' : ($fallback ? 'github' : 'host');
+$recoveryId = null;
+if (!$isCron) {
+    // Resolve the attempt under the same lock as the scheduled run. Never
+    // accept a job URL, a previous day's work or a batch from the browser.
+    $request = body();
+    $plan = recovery_plan(daily_attempts(db(), $jobDay));
+    if (($request['action'] ?? '') === 'preview') {
+        json_out(['ok' => true, 'day' => $jobDay, 'remaining' => $plan]);
+    }
+    $retry = (int) ($request['attempt'] ?? 0);
+    $match = array_values(array_filter($plan, fn($row) => $retry > 0 && $row['retry'] === $retry));
+    if (($request['action'] ?? '') !== 'retry' || ($request['confirm'] ?? null) !== true
+        || ($request['day'] ?? '') !== $jobDay || count($match) !== 1) {
+        json_out(['error' => 'Refresh the preview. This job cannot be retried.'], 409);
+    }
+    $script = $match[0]['script'];
+    $jobs = array_filter($jobs, fn($path) => explode('?', $path)[0] === $script, ARRAY_FILTER_USE_KEY);
+    $recoveryId = db_transaction(static function () use ($jobDay, $script, $retry) {
+        $id = job_claim(db(), $jobDay, $script, 'recovery');
+        db()->prepare('INSERT INTO job_recoveries(attempt_id,recovery_id,recorded_at) VALUES (?,?,UTC_TIMESTAMP())')
+            ->execute([$retry, $id]);
+        return $id;
+    });
+}
 
 $askJob = function (string $path, bool $inAddress) use ($base, $jobKey): array {
     $req = cron_job_request($base, $path, $jobKey, $inAddress);
@@ -122,7 +149,7 @@ foreach ($jobs as $path => $label) {
         $results[] = $row + ['status' => 0, 'ok' => false, 'note' => 'Check the collection first', 'result' => null];
     } else {
         for ($attempt = 1; ; $attempt++) {
-            $id = $bootstrapLedger ? null : job_claim(db(), $jobDay, $script, $origin);
+            $id = $bootstrapLedger ? null : ($recoveryId ?? job_claim(db(), $jobDay, $script, $origin));
             $start = hrtime(true);
             [$raw, $status, $err] = $askJob($path, $keyInAddress);
             if (!$keyInAddress && cron_job_refused($status)) {
@@ -139,7 +166,7 @@ foreach ($jobs as $path => $label) {
             }
             job_finish(db(), $id, $state, $status, $elapsed);
             $ok = in_array($state, ['done', 'skipped'], true);
-            if ($ok || $attempt >= 2 || $state !== 'failed' || !job_retryable($script, $status, $body)) {
+            if (!$isCron || $ok || $attempt >= 2 || $state !== 'failed' || !job_retryable($script, $status, $body)) {
                 break;
             }
             usleep(500000);
@@ -234,6 +261,8 @@ if ($isCron) {
     try {
         db()->exec('DELETE FROM job_attempts WHERE run_day < UTC_DATE() - INTERVAL 90 DAY');
         db()->exec('DELETE FROM slow_endpoints WHERE day_utc < UTC_DATE() - INTERVAL 30 DAY');
+        db()->exec('DELETE FROM job_recoveries WHERE recorded_at < UTC_DATE() - INTERVAL 90 DAY');
+        db()->exec('DELETE FROM report_cache WHERE expires_at < UTC_TIMESTAMP()');
     } catch (Throwable $e) {
     }
     // THE LOG KEEPS ITS HISTORY BY AGE, NOT BY COUNT. "Keep the newest 5,000 rows"
@@ -289,11 +318,16 @@ if ($isCron) {
     } catch (\Throwable $e) {
     }
 
+    try {
+        storage_sample(db());
+    } catch (Throwable $e) {
+        // Optional trend data must never change the result of a job.
+    }
     // Optional external dead-man's-switch: if the owner set CRON_HEARTBEAT_URL in
     // config.php (e.g. a free healthchecks.io ping URL), tell it we ran. That
     // service emails the owner if the ping DOESN'T arrive — the only alert that
     // still fires when the whole cron is down. Best-effort, short timeout.
-    if (defined('CRON_HEARTBEAT_URL') && CRON_HEARTBEAT_URL) {
+    if (!empty($allOk) && defined('CRON_HEARTBEAT_URL') && CRON_HEARTBEAT_URL) {
         try {
             $hb = curl_init(CRON_HEARTBEAT_URL);
             curl_setopt_array($hb, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 8, CURLOPT_NOBODY => true]);
@@ -305,7 +339,7 @@ if ($isCron) {
 }
 
 // The public workflow log only needs counts. Job details stay on the host.
-if ($fallback) {
+if ($fallback || !$isCron) {
     json_out(['ok' => true, 'ran' => count($results), 'failed' => count(array_filter($results, fn($r) => !$r['ok']))]);
 }
 

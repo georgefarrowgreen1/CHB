@@ -147,9 +147,11 @@ try {
 // "same" with nothing built.
 $haveRaw = (string) ($_GET['have'] ?? '');
 $have = payload_have($haveRaw);
-$bkFp = payload_bookings_fingerprint();
+require_once __DIR__ . '/sync-store.php';
+$sync = ($_GET['sync'] ?? '') === '1' ? sync_owner_parts($have, (string) ($_GET['haveb'] ?? '')) : null;
+$bkFp = $sync === null ? payload_bookings_fingerprint() : '';
 $bkMemo = $bkFp !== '' ? payload_memo_get('bookings') : ['fp' => '', 'h' => ''];
-$bkSkip = $bkFp !== '' && $bkMemo['h'] !== '' && hash_equals($bkMemo['fp'], $bkFp)
+$bkSkip = $sync !== null || $bkFp !== '' && $bkMemo['h'] !== '' && hash_equals($bkMemo['fp'], $bkFp)
     && isset($have['bookings']) && hash_equals($bkMemo['h'], $have['bookings']);
 
 $out = [
@@ -164,7 +166,7 @@ $out = [
 foreach ([
     'rates' => $part('rates_public_payload'),
     'bookings' => $bkSkip ? null : $part('bookings_admin_payload'),
-    'enquiries' => $part('enquiries_admin_payload'),
+    'enquiries' => $sync !== null ? null : $part('enquiries_admin_payload'),
     'cron' => $part('cron_status_payload'),
 ] as $key => $val) {
     if ($val !== null) {
@@ -188,7 +190,7 @@ if (!admin_can('co.sync')) {
 // downloads every booking there has ever been. The Inbox's record and the dismissed
 // duties joined them: 36KB on every trip on a five-year business. Hashed AFTER the
 // permission trims above, so a hash describes exactly what this person is sent.
-$out = payload_parts_diff($out, ['bookings', 'enquiries', 'blocks', 'rates', 'inbox', 'dismissed'], $haveRaw, $bkSkip ? ['bookings' => $bkMemo['h']] : []);
+$out = payload_parts_diff($out, ['bookings', 'enquiries', 'blocks', 'rates', 'inbox', 'dismissed'], $haveRaw, $bkSkip && $sync === null ? ['bookings' => $bkMemo['h']] : []);
 // A bookings part that changed goes as its changed buckets when the page names the ones
 // it holds (?haveb=; db.php held_list): one payment recorded no longer sends every stay.
 if (isset($out['bookings']['bookings']) && is_array($out['bookings']['bookings'])) {
@@ -208,5 +210,10 @@ if (!$bkSkip && $bkFp !== '' && $bkBuilt !== '') {
             json_out(['error' => 'The bookings part changed under an unchanged fingerprint', 'code' => 'fp_stale'], 500);
         }
     }
+}
+if ($sync !== null) {
+    $out['bookings'] = $sync['bookings'];
+    $out['enquiries'] = $sync['enquiries'];
+    $out['hashes'] = (object) ($sync['hashes'] + (array) ($out['hashes'] ?? []));
 }
 json_out($out);

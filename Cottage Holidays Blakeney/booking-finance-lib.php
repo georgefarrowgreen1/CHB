@@ -47,13 +47,19 @@ function snapshot_fields($rate, $b, $depositOverride = null)
 function insert_payment_row($bookingId, $sqId, $kind, $amount, $status, $gName, $gProp, $note)
 {
     try {
+        // A manual receipt has a unique new reference. Any failure to
+        // insert it must abort the enclosing balance update.
+        $insert = $kind === 'manual' && db()->inTransaction() ? 'INSERT' : 'INSERT IGNORE';
         db()
             ->prepare(
-                'INSERT IGNORE INTO payments (booking_id, square_payment_id, kind, amount, status, guest_name, prop_key, note, created_at)
+                $insert . ' INTO payments (booking_id, square_payment_id, kind, amount, status, guest_name, prop_key, note, created_at)
                        VALUES (?,?,?,?,?,?,?,?,NOW())',
             )
             ->execute([$bookingId, $sqId, $kind, $amount, payment_status_norm($status), $gName, $gProp, $note !== '' ? $note : null]);
     } catch (\Throwable $e) {
+        if (db()->inTransaction()) {
+            throw $e;
+        }
         try {
             db()
                 ->prepare(
@@ -87,11 +93,14 @@ function ledger_rental_net(int $bookingId): float
         $q->execute([$bookingId]);
         return round((float) $q->fetchColumn(), 2);
     } catch (\Throwable $e) {
+        if (db()->inTransaction()) {
+            throw $e;
+        }
         return 0.0;
     }
 }
 // One hand-recorded receipt on the ledger, dated the day the money arrived (the books
-// read income by these dates). Best-effort: an un-migrated enum leaves the figure.
+// read income by these dates). Propagate errors during a transaction.
 function insert_manual_row(int $bookingId, float $amount, string $date, array $b, string $method): void
 {
     try {
@@ -99,6 +108,9 @@ function insert_manual_row(int $bookingId, float $amount, string $date, array $b
         insert_payment_row($bookingId, $mid, 'manual', round($amount, 2), 'MANUAL', $b['name'] ?? '', $b['prop_key'] ?? '', $method);
         db()->prepare('UPDATE payments SET created_at = ? WHERE square_payment_id = ?')->execute([$date . ' 12:00:00', $mid]);
     } catch (\Throwable $e) {
+        if (db()->inTransaction()) {
+            throw $e;
+        }
     }
 }
 // A completed Square charge (deposit/balance) for a booking large enough to refund $need.

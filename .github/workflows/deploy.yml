@@ -120,6 +120,7 @@ jobs:
           job 120 "migrate.php?cron" > /dev/null
           jq -e '.ok == true and (.migrations | type == "array") and all(.migrations[]; .status != "ERROR")' "$RUNNER_TEMP/job.out" > /dev/null
           echo "Database changes confirmed."
+          jq -r 'if .sync_tracking then "Range tracking active." else "Checksum fallback active." end' "$RUNNER_TEMP/job.out"
           bash .github/scripts/release-smoke.sh deploy
 
       - name: Publish release marker
@@ -141,6 +142,27 @@ jobs:
         run: |
           source .github/scripts/site-job.sh
           job 30 "push.php?action=notify_release&cron" > /dev/null
+
+      - name: Confirm monthly restore on the host without sending mail
+        continue-on-error: true
+        env:
+          APP_SECRET: ${{ secrets.APP_SECRET }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          SITE_URL: ${{ secrets.SITE_URL }}
+        run: |
+          source .github/scripts/site-job.sh
+          job 320 "backup.php?action=verify&rehearse=1&cron" >/dev/null
+          jq -e '.ok and .restored' "$RUNNER_TEMP/job.out" > /dev/null
+
+      - name: Check scheduled jobs without starting a batch
+        continue-on-error: true
+        env:
+          APP_SECRET: ${{ secrets.APP_SECRET }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          SITE_URL: ${{ secrets.SITE_URL }}
+          CHECK_ONLY: 'true'
+          WATCHDOG: 'true'
+        run: bash .github/scripts/daily-jobs.sh
 
       # Roll back the application, never the database or owner-managed files.
       # Migrations must stay compatible with the preceding release.

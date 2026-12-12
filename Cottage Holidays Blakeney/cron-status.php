@@ -56,9 +56,15 @@ if (isset($_GET['daily']) && cron_auth($_SERVER, $_GET) === 'key') {
         }
     }
     $backup = content_json('backup-health', []);
-    $result = ['ok' => true, 'completedToday' => $complete, 'failed' => $failed];
+    $seen = content_json('cron-auth', []);
+    $hostAt = max((int) ($seen['key_at'] ?? 0), (int) ($seen['master_at'] ?? 0));
+    $result = ['ok' => true, 'completedToday' => $complete, 'failed' => $failed,
+        'hostToday' => gmdate('Y-m-d', $hostAt) === gmdate('Y-m-d')];
     if (is_array($backup) && !empty($backup['verified'])) {
-        $result['offsite'] = !empty($backup['offsite']) && strtotime($backup['lastSent'] ?? '') > time() - 8 * 86400;
+        $mail = !empty($backup['offsite']) && strtotime($backup['lastSent'] ?? '') > time() - 8 * 86400;
+        $archive = !empty($backup['archiveEnabled']) && !empty($backup['archiveOk'])
+            && strtotime($backup['lastArchive'] ?? '') > time() - 8 * 86400;
+        $result['offsite'] = $mail || $archive;
         $result['restored'] = !empty($backup['restoreChecked']) && strtotime($backup['lastRestore'] ?? '') > time() - 8 * 86400;
     }
     json_out($result);

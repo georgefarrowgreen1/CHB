@@ -123,3 +123,45 @@ function job_outcome(string $script, int $status, $body, $raw): array
     }
     return ['done', ''];
 }
+
+// Manual recovery never infers that a sent message or a charge failed.
+function recovery_plan(array $attempts): array
+{
+    $plan = [];
+    foreach (daily_jobs() as $path => $label) {
+        $script = explode('?', $path)[0];
+        $attempt = $attempts[$script] ?? [];
+        $state = $attempt['state'] ?? 'pending';
+        if (in_array($state, ['done', 'skipped'], true)) {
+            continue;
+        }
+        $retry = $state === 'failed' && in_array($script, ['migrate.php', 'ical-import.php'], true)
+            && ($script === 'migrate.php' || ($attempts['migrate.php']['state'] ?? '') === 'done');
+        $plan[] = ['label' => $label, 'state' => $state, 'retry' => $retry ? (int) ($attempt['id'] ?? 0) : 0, 'script' => $script];
+    }
+    return $plan;
+}
+
+function job_calendar(array $history, array $runs, int $now): array
+{
+    $days = [];
+    $first = array_keys($history + $runs);
+    $since = $first ? min($first) : gmdate('Y-m-d', $now);
+    for ($i = 0; $i < 14; $i++) {
+        $day = gmdate('Y-m-d', $now - $i * 86400);
+        if ($day < $since) {
+            break;
+        }
+        $run = $runs[$day] ?? [];
+        $state = match (true) {
+            ($history[$day] ?? '') === 'warn' && !empty($run['recovered']) && empty($run['failed']) => 'recovered',
+            ($history[$day] ?? '') === 'warn', !empty($run['failed']) => 'review',
+            isset($history[$day]) => ($run['origin'] ?? '') === 'github' || ($run['time'] ?? '') >= '14:00' ? 'delayed' : 'completed',
+            $i > 0 => 'missed',
+            (int) gmdate('G', $now) >= 21 => 'overdue',
+            default => $run ? 'in progress' : 'waiting',
+        };
+        $days[] = ['day' => $day, 'state' => $state, 'time' => $run['time'] ?? '', 'origin' => $run['origin'] ?? ''];
+    }
+    return $days;
+}

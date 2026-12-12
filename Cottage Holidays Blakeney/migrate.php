@@ -307,6 +307,7 @@ try {
     $photosSealed = photos_seal_private();
 } catch (\Throwable $e) {
 }
+require_once __DIR__ . '/sync-store.php';
 json_out(
     [
         'ok' => empty($failed),
@@ -314,6 +315,7 @@ json_out(
         'migrations' => $report,
         'photos_made_private' => $photosMoved,
         'photos_encrypted' => $photosSealed,
+        'sync_tracking' => empty($failed) && sync_install(db()),
     ],
     empty($failed) ? 200 : 500,
 );

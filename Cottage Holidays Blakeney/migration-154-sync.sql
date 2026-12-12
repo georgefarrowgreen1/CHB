@@ -1,0 +1,29 @@
+ALTER TABLE perf_samples ADD COLUMN cottage VARCHAR(64) NULL;
+
+-- A counter per group of 32 booking IDs. No customer information is retained.
+CREATE TABLE IF NOT EXISTS sync_versions (
+  scope VARCHAR(24) NOT NULL,
+  bucket BIGINT UNSIGNED NOT NULL,
+  revision BIGINT UNSIGNED NOT NULL DEFAULT 1,
+  record_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  PRIMARY KEY (scope, bucket)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS report_cache (
+  report_key VARCHAR(96) PRIMARY KEY,
+  revision CHAR(32) NOT NULL,
+  expires_at DATETIME NOT NULL,
+  payload MEDIUMTEXT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS storage_daily (
+  day_utc DATE PRIMARY KEY,
+  db_bytes BIGINT UNSIGNED NOT NULL,
+  upload_bytes BIGINT UNSIGNED NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS job_recoveries (
+  attempt_id BIGINT UNSIGNED PRIMARY KEY,
+  recovery_id BIGINT UNSIGNED NOT NULL,
+  recorded_at DATETIME NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

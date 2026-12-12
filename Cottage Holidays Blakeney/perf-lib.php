@@ -233,6 +233,15 @@ function perf_record(array $row): bool
 {
     try {
         $cols = array_merge(['kind', 'device', 'browser', 'land', 'early', 'pwa'], array_keys(PERF_METRICS));
+        if (isset($row['cottage'])) {
+            $find = db()->prepare('SELECT prop_key FROM properties WHERE prop_key = ?');
+            $find->execute([$row['cottage']]);
+            $key = $find->fetchColumn();
+            if ($key !== false) {
+                $row['cottage'] = $key;
+                $cols[] = 'cottage';
+            }
+        }
         $sql = 'INSERT INTO perf_samples (' . implode(', ', $cols) . ') VALUES (' . implode(', ', array_fill(0, count($cols), '?')) . ')';
         db()->prepare($sql)->execute(array_map(fn($c) => $row[$c] ?? null, $cols));
         return true;
@@ -308,7 +317,7 @@ function perf_status(): ?array
         $cols = implode(', ', array_keys(PERF_METRICS));
         // With a month retained, MariaDB otherwise scans the entire table
         // for this rolling week. The index is part of the original table.
-        $rows = db()->query("SELECT kind, device, $cols FROM perf_samples FORCE INDEX (idx_perf_created) WHERE created_at >= NOW() - INTERVAL 7 DAY")->fetchAll(PDO::FETCH_ASSOC);
+        $rows = db()->query("SELECT kind, device, cottage, $cols FROM perf_samples FORCE INDEX (idx_perf_created) WHERE created_at >= NOW() - INTERVAL 7 DAY")->fetchAll(PDO::FETCH_ASSOC);
         $days = db()->query('SELECT day, grp, metric, n, p75 FROM perf_day WHERE day >= CURDATE() - INTERVAL ' . PERF_TRACE_DAYS . ' DAY AND day < CURDATE() ORDER BY day')->fetchAll(PDO::FETCH_ASSOC);
         $first = db()->query('SELECT MIN(day) FROM perf_day')->fetchColumn();
     } catch (\Throwable $e) {
@@ -319,6 +328,18 @@ function perf_status(): ?array
     $trace = [];
     foreach ($days as $r) {
         $trace[(string) $r['grp']][(string) $r['metric']][(string) $r['day']] = [(int) $r['p75'], (int) $r['n']];
+    }
+    $out['cottages'] = [];
+    $figures = [];
+    foreach ($rows as $sample) {
+        if (!empty($sample['cottage']) && $sample['lcp'] !== null && $sample['kind'] !== 'o') {
+            $figures[$sample['cottage']][] = (int) $sample['lcp'];
+        }
+    }
+    foreach ($figures as $key => $values) {
+        if (count($values) >= PERF_MIN_N) {
+            $out['cottages'][] = ['key' => $key] + perf_summarise('lcp', $values);
+        }
     }
     $out['trace'] = $trace;
     $out['since'] = $first ?: null;

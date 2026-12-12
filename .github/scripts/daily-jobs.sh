@@ -20,14 +20,20 @@ check_daily() {
 verify_outcomes() {
     jq -e '(.failed // 0) == 0' "$out" >/dev/null || fail "An individual daily job needs attention. Open Manage → Status."
     jq -e '.restored != false' "$out" >/dev/null || fail "The latest critical data restore could not be confirmed."
-    jq -e '.offsite != false' "$out" >/dev/null || fail "No current encrypted backup was confirmed by the email service."
+    jq -e '.offsite != false' "$out" >/dev/null || fail "No current encrypted backup was confirmed by email or verified storage."
 }
 
 check_daily
 if jq -e '.completedToday' "$out" >/dev/null; then
     verify_outcomes
+    if [ "${WATCHDOG:-false}" = true ]; then
+        jq -e '.hostToday != false' "$out" >/dev/null || fail "Automation completed via recovery. The host scheduler did not check in."
+    fi
     echo "Daily automation already completed today (UTC)."
     exit 0
+fi
+if [ "${WATCHDOG:-false}" = true ]; then
+    fail "Daily automation is overdue. Check the host scheduler and the GitHub recovery workflow."
 fi
 if [ "${CHECK_ONLY:-true}" != false ]; then
     echo "No completion recorded today (UTC). Check only, no jobs started."

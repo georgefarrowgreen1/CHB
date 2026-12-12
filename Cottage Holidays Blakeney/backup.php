@@ -26,6 +26,9 @@ require_once __DIR__ . '/db.php';
 $in = body();
 $action = $_GET['action'] ?? ($in['action'] ?? '');
 $isCron = cron_request_ok();
+if ($isCron && $action === 'verify' && isset($_GET['rehearse'])) {
+    $action = 'rehearse';
+}
 // ONLY THE DOWNLOADS ARE READS. require_admin() enforces CSRF on a POST, so a
 // signed-in owner's browser could be made to RUN a backup (and email it) by a
 // link on another site — a GET carries the session cookie under SameSite=Lax.
@@ -139,9 +142,35 @@ if ($action === 'run_files') {
     json_out(['ok' => true, 'ran' => true, 'file' => basename($r['file']), 'bytes' => $r['bytes'], 'files' => $r['files'], 'verified' => true, 'verify_error' => null]);
 }
 
+require_once __DIR__ . '/archive-store.php';
 $history = content_json('backup-health', []);
 $history = is_array($history) ? $history : [];
+// A missing restore confirmation can be repaired independently. This path
+// never sends anything, changes the week marker or runs another scheduled job.
+if ($action === 'rehearse') {
+    if (!$isCron && !admin_can('owner')) {
+        json_out(['error' => 'Owner access required.'], 403);
+    }
+    if (substr($history['lastFullRestore'] ?? '', 0, 7) === gmdate('Y-m') && !empty($history['restoreChecked'])) {
+        json_out(['ok' => true, 'restored' => true, 'skipped' => 'already-checked']);
+    }
+    @set_time_limit(300);
+    $result = chb_backup_write($dir, true);
+    if (empty($result['ok']) || empty($result['restored'])) {
+        json_out(['ok' => false, 'error' => 'The host could not verify a restore into temporary tables.'], 503);
+    }
+    $history['lastFullRestore'] = $history['lastRestore'] = gmdate('c');
+    $history['restoreChecked'] = true;
+    content_set_scalar('backup-health', $history);
+    json_out(['ok' => true, 'restored' => true]);
+}
 if (!$force && content_value('backup-last-week') === $week) {
+    if (archive_enabled() && empty($history['archiveOk']) && ($latest = chb_backup_latest($dir))) {
+        archive_snapshot($latest, $history);
+        if (empty($history['archiveOk'])) {
+            json_out(['ok' => false, 'error' => 'Archive verification still due.'], 500);
+        }
+    }
     // A file failure must not prevent delivery of the database snapshot.
     // After that delivery, retry only the files, never the database email.
     if (($history['filesOk'] ?? true) === false) {
@@ -154,14 +183,16 @@ if (!$force && content_value('backup-last-week') === $week) {
             json_out(['ok' => false, 'error' => 'Uploads archive still due.'], 500);
         }
         $history['filesOk'] = true;
+        $history['lastPhotos'] = gmdate('c');
         content_set_scalar('backup-health', $history);
         json_out(['ok' => true, 'ran' => true, 'files_ran' => true]);
     }
     json_out(['ok' => true, 'ran' => false, 'reason' => 'already ran this week']);
 }
 @set_time_limit(300);
+$full = substr((string) ($history['lastFullRestore'] ?? ''), 0, 7) !== gmdate('Y-m');
 try {
-    $res = chb_backup_write($dir);
+    $res = chb_backup_write($dir, $full);
 } catch (Throwable $e) {
     $res = ['ok' => false, 'error' => 'Could not create or verify the database snapshot.'];
 }
@@ -194,6 +225,12 @@ $history['filesOk'] = !empty($filesRes['ok']);
 $history['restoreChecked'] = $res['restored'];
 if ($res['restored']) {
     $history['lastRestore'] = gmdate('c');
+    if ($full) {
+        $history['lastFullRestore'] = $history['lastRestore'];
+    }
+}
+if (!empty($filesRes['ok']) && !empty($filesRes['file'])) {
+    $history['lastPhotos'] = gmdate('c');
 }
 content_set_scalar('backup-health', $history);
 content_set_scalar('backup-last-week', $week);
@@ -270,6 +307,10 @@ if ($sentCopy) {
 }
 if (!$sentCopy) {
     log_activity('system', 'backup.offsite', 'No encrypted backup confirmed by the email service', ['severity' => 'warn', 'entity' => 'backup']);
+}
+archive_snapshot($res['file'], $history);
+if (archive_enabled() && empty($history['archiveOk'])) {
+    json_out(['ok' => false, 'error' => 'Encrypted archive unconfirmed. Local snapshot retained.'], 500);
 }
 $verifyNote = !empty($verify['ok']) ? ' — verified, ' . (int) $verify['tables'] . ' tables' : ' — VERIFY FAILED';
 log_activity('system', 'backup.run', 'Database backup created (' . number_format($res['bytes'] / 1024, 0) . ' KB)' . $verifyNote, ['entity' => 'backup']);

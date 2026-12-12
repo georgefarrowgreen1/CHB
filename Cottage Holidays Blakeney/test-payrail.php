@@ -534,7 +534,7 @@ chk('…and no longer writes an unvalidated value',
 echo "\n== Money audit: a FAILED refund is not a return ==\n";
 $mybS = (string) file_get_contents(__DIR__ . '/my-bookings.php');
 chk('there is one shared map for what has actually gone back', function_exists('damages_returned_map'));
-chk('the admin booking rows use it', preg_match('/\$ret = damages_returned_map\(\);/', $bkS) === 1);
+chk('the admin booking rows use it', preg_match('/\$ret = damages_returned_map\(\$ids\);/', $bkS) === 1);
 chk('the deposit_returns queue uses it', preg_match('/foreach \(damages_returned_map\(\) as \$bid => \$t\)/', $bkS) === 1);
 chk("the guest's own account uses it", strpos($mybS, 'damages_returned_map($ids)') !== false);
 // …and none of them keeps its own unfiltered copy of the SQL.

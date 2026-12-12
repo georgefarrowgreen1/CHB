@@ -66,7 +66,9 @@ const STATES = {
       return json({ ok: true, bookings: [], events: [], results: [], threads: [], enquiries: [], reviews: [], photos: [], props: {}, mine: {}, value: null, days: [] });
     });
     await page.goto(`${base}/index.html`, { waitUntil: 'networkidle' });
-    await page.waitForFunction(() => typeof guestStayAsk === 'function', null, { timeout: 8000 });
+    // An idle network can precede the delayed guest status request on a
+    // busy device. Open the signed-in screen only after its real verdict.
+    await page.waitForFunction(() => typeof guestStayAsk === 'function' && currentGuest?.email === 'd@x.co', null, { timeout: 15000 });
     if (where === 'stays') await page.evaluate(() => { nav('view-guest-bookings'); renderGuestBookings(); });
     else await page.evaluate(() => openGuestAccount());
     await page.waitForFunction((w) => document.querySelector(w === 'stays' ? '#guest-bookings-list .gbm' : '#ga-stays .ga-ask'), where, { timeout: 8000 }).catch(() => {});
