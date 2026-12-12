@@ -54,6 +54,22 @@ From then on: **deploying = merging to `main`.**
 
 ---
 
+## Daily automation
+
+Keep the daily IONOS task in place. GitHub Actions also checks the site's
+completion record at 09:17 and 14:17 UTC. If today's run is missing, it starts
+the usual jobs in order and checks that the site recorded completion.
+Both schedulers use the same database lock and skip a completed UTC day.
+An explicit manual run from the back office still works.
+
+The **Check daily automation** workflow uses the deploy's existing site URL
+and job key settings. In Actions, **Run workflow** defaults to checking only.
+Untick **Check the heartbeat without starting any jobs** to recover a missed
+day. This can send due guest messages and process authorised payments.
+Check the CHB activity log for individual failures before intervening.
+A completed run with a failing job is recorded as a warning and the workflow
+doesn't submit the whole batch again.
+
 ## Database migrations (migrate.php)
 
 The deploy uploads files, but it can't change your **database** schema. When a

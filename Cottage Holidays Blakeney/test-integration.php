@@ -7245,6 +7245,46 @@ $d92 = $row92();
 it_check('§92 once a daily run arrives with the job key, Status says the master key is in no address', is_array($d92) && $d92['status'] === 'ok' && !isset($d92['copy']), json_encode($d92));
 $rootDb->exec("DELETE FROM content WHERE item_key = 'cron-auth'");
 
+// The PHP server has one worker. Run the dispatcher in a separate process
+// pointing at a subfolder of stub jobs, so it cannot wait on itself or send
+// a real message, collect a payment or change the rest of the test fixtures.
+$daily92 = '/cron-status.php?daily=1&cron=header';
+it_check('§92 the backup check refuses an anonymous caller', $get92($daily92)['code'] === 401);
+it_check('§92 a job key cannot read the private dashboard status', $get92('/cron-status.php', $job92)['code'] === 401);
+$rootDb->prepare("REPLACE INTO content (item_key, item_value) VALUES ('cron-last-run', ?)")->execute([json_encode(gmdate('c', time() - 86400))]);
+$before92 = $get92($daily92, $job92)['json'];
+it_check('§92 yesterday does not count, and only the completion flag is shared',
+    ($before92['completedToday'] ?? null) === false && !isset($before92['lastRun']) && $seen92() === []);
+$rootDb->query("SELECT GET_LOCK(CONCAT('chb_daily_', SHA1(DATABASE())), 0)")->fetchColumn();
+$busy92 = $get92('/cron.php?fallback=1&cron=header', $job92);
+$rootDb->query("SELECT RELEASE_LOCK(CONCAT('chb_daily_', SHA1(DATABASE())))")->fetchColumn();
+it_check('§92 a second scheduler cannot run alongside the first', $busy92['code'] === 409 && ($get92($daily92, $job92)['json']['completedToday'] ?? null) === false);
+mkdir($work . '/daily');
+preg_match_all("~'([a-z0-9-]+\\.php)\\?cron=' =>~", $cronSrc, $scripts92);
+foreach ($scripts92[1] as $script92) {
+    file_put_contents($work . '/daily/' . $script92, <<<'PHP'
+<?php
+file_put_contents(__DIR__ . '/runs', basename(__FILE__) . "\n", FILE_APPEND);
+echo '{"ok":true,"private":"dispatch test"}';
+PHP);
+}
+$dispatch92 = '$_SERVER = ' . var_export([
+    'HTTP_HOST' => '127.0.0.1:' . $HTTP_PORT, 'SCRIPT_NAME' => '/daily/cron.php',
+    'REQUEST_METHOD' => 'GET', 'HTTP_X_CHB_CRON' => $job92,
+], true) . '; $_GET = ["fallback" => "1"]; require ' . var_export($work . '/cron.php', true) . ';';
+$run92 = fn() => json_decode((string) shell_exec(escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($dispatch92)), true);
+$ran92 = $run92();
+$done92 = $get92($daily92, $job92)['json'];
+it_check('§92 a missed run completes the jobs, returns only counts and saves the heartbeat',
+    count($scripts92[1]) >= 15 && ($ran92['ran'] ?? null) === count($scripts92[1]) && ($ran92['failed'] ?? null) === 0
+    && !isset($ran92['jobs']) && ($done92['completedToday'] ?? false) === true && $seen92() === [], json_encode($ran92));
+$again92 = $run92();
+$host92 = $get92('/cron.php?cron=header', $job92);
+it_check('§92 the later backup check and a late host run both skip the completed day',
+    ($again92['skipped'] ?? '') === 'already-ran' && ($host92['json']['skipped'] ?? '') === 'already-ran'
+    && @file($work . '/daily/runs', FILE_IGNORE_NEW_LINES) === $scripts92[1]);
+$rootDb->exec("DELETE FROM content WHERE item_key IN ('cron-auth','cron-last-run','uptime-history')");
+
 echo "\n== §93 the PHP the site runs on (PHP2Shell, 21/10/2026) ==\n";
 // The rows the real endpoint returns equal status-lib's verdict for this PHP. php -S reads
 // no .user.ini (only a CGI or FPM PHP does), and the app copy leaves the file out, so the

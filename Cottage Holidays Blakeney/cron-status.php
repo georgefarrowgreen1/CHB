@@ -41,5 +41,12 @@ if (basename($_SERVER['SCRIPT_NAME'] ?? '') !== 'cron-status.php') {
     return;
 }
 
+// A separate read-only check lets the backup scheduler confirm the result
+// without ever calling the dispatcher on a dry run. Only expose one bit.
+if (isset($_GET['daily']) && cron_auth($_SERVER, $_GET) === 'key') {
+    header('Cache-Control: no-store');
+    json_out(['ok' => true, 'completedToday' => cron_completed_today()]);
+}
+
 require_admin();
 json_out(cron_status_payload());
