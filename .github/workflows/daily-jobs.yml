@@ -1,10 +1,10 @@
 name: Check daily automation
 
-# IONOS normally runs first. The second check covers a delayed or missed
+# IONOS normally runs first. A final evening check covers a delayed or missed
 # GitHub schedule. Both use the site's UTC completion date.
 on:
   schedule:
-    - cron: '17 9,14 * * *'
+    - cron: '17 9,14,20 * * *'
   workflow_dispatch:
     inputs:
       check_only:

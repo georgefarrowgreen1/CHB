@@ -50,7 +50,13 @@ const opt = (n) => {
     return a ? a.slice(n.length + 3) : null;
 };
 const ALIAS = { browser: 'browser-core' };
-const names = (n) => (opt(n) || '').split(',').map((s) => s.trim()).filter(Boolean).map((s) => ALIAS[s] || s);
+// Fast focused suites use the same commands, fixtures and PHP setup as CI.
+const suites = {
+    booking: ['test-pricing', 'test-guestreg', 'test-customers', 'test-waitlist'],
+    payments: ['test-payrail', 'test-autopay', 'test-payouts', 'test-bank', 'test-invoice'],
+    calendar: ['test-ical', 'test-pricing-suggest'],
+};
+const names = (n) => (opt(n) || '').split(',').map((s) => s.trim()).filter(Boolean).flatMap((s) => suites[s] || ALIAS[s] || s);
 const ONLY = flag('fast') ? ['checks'] : names('only');
 const SKIP = names('skip');
 const CPUS = Math.max(1, (os.cpus() || []).length);

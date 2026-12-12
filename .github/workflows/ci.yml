@@ -264,6 +264,10 @@ jobs:
         working-directory: "Cottage Holidays Blakeney"
         run: php test-jobs.php
 
+      - name: Recovery policy, missing days and encrypted archive round trip
+        working-directory: "Cottage Holidays Blakeney"
+        run: php test-operations.php
+
       - name: Every request loads what it calls (a function from a file it never requires is a fatal)
         working-directory: "Cottage Holidays Blakeney"
         run: php test-requires.php

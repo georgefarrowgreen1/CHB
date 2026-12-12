@@ -166,16 +166,28 @@ const BOOKINGS_ADMIN_OMIT = [
     'hold_authorized_at', 'hold_requested_at', 'deposit_reminded_at', 'review_request_sent', 'thankyou_sent',
     'autopay_last_try', 'autopay_notified_at', 'autopay_last_code', 'autopay_collected_for', 'arrival_window',
 ];
-function bookings_admin_payload()
+function bookings_admin_payload(?array $ranges = null)
 {
     // id breaks a tie, so the same rows always encode the same way (the fingerprint's hash).
-    $rows = db()->query('SELECT * FROM bookings ORDER BY check_in ASC, id ASC')->fetchAll();
+    if ($ranges === []) {
+        return ['bookings' => []];
+    }
+    $where = $ranges === null ? '' : ' WHERE ' . implode(' OR ', array_map(
+        static fn(int $k) => 'id BETWEEN ' . ($k * HELD_BUCKET) . ' AND ' . (($k + 1) * HELD_BUCKET - 1),
+        $ranges,
+    ));
+    $rows = db()->query('SELECT * FROM bookings' . $where . ' ORDER BY check_in ASC, id ASC')->fetchAll();
+    if (!$rows) {
+        return ['bookings' => []];
+    }
+    $ids = $ranges === null ? null : array_map('intval', array_column($rows, 'id'));
+    $filter = $ids === null ? '' : ' WHERE booking_id IN (' . implode(',', $ids) . ')';
     // Attach the refunded-deposit total per booking (for the invoice's deposit
     // status when an owner downloads it). One grouped query, best-effort.
     try {
         // The SHARED figure — this used to sum every damages_return row regardless of
         // status, so a FAILED refund made the hub show the deposit as settled.
-        $ret = damages_returned_map();
+        $ret = damages_returned_map($ids);
         foreach ($rows as &$bk) {
             $bk['damages_returned'] = $ret[(int) $bk['id']] ?? 0;
         }
@@ -194,7 +206,7 @@ function bookings_admin_payload()
         // ONE READ OF THE LEDGER for the whole list: each card plan's state asks what
         // its booking still owes (booking_ledger_warm, db.php).
         try {
-            booking_ledger_warm();
+            booking_ledger_warm($ids);
         } catch (\Throwable $e) {
         }
         // THE NEXT PAYMENT, AS THE SERVER WILL TAKE IT (booking_next_payment): the
@@ -247,7 +259,7 @@ function bookings_admin_payload()
     unset($bk);
     try {
         $reg = [];
-        foreach (db()->query('SELECT booking_id, guest_count, submitted_at FROM guest_registrations') as $r) {
+        foreach (db()->query('SELECT booking_id, guest_count, submitted_at FROM guest_registrations' . $filter) as $r) {
             $reg[(int) $r['booking_id']] = $r;
         }
         foreach ($rows as &$bk) {
@@ -265,7 +277,7 @@ function bookings_admin_payload()
     // pre-migration install just carries no ratings.
     try {
         $gr = [];
-        foreach (db()->query('SELECT * FROM guest_ratings') as $r) {
+        foreach (db()->query('SELECT * FROM guest_ratings' . $filter) as $r) {
             $gr[(int) $r['booking_id']] = $r;
         }
         foreach ($rows as &$bk) {
@@ -288,7 +300,11 @@ function bookings_admin_payload()
     // address, and its picture must never sit beside the real guest's booking.
     try {
         $av = [];
-        foreach (db()->query('SELECT email, avatar FROM guests WHERE avatar IS NOT NULL AND email_verified_at IS NOT NULL') as $r) {
+        $emails = $ranges === null ? [] : array_values(array_unique(array_column($rows, 'email')));
+        $avatars = db()->prepare('SELECT email, avatar FROM guests WHERE avatar IS NOT NULL AND email_verified_at IS NOT NULL'
+            . ($emails ? ' AND email IN (' . implode(',', array_fill(0, count($emails), '?')) . ')' : ''));
+        $avatars->execute($emails);
+        foreach ($avatars as $r) {
             if (avatar_name_ok($r['avatar'])) {
                 $av[strtolower((string) $r['email'])] = substr((string) $r['avatar'], 0, 10);
             }
@@ -1032,9 +1048,11 @@ if ($action === 'set_payment') {
         json_out(['error' => 'The calendar is busy with another payment for this cottage — please try again in a moment.'], 409);
     }
     $bNow = booking_by_id($id);
-    if ($bNow) {
-        $b = $bNow;
+    if (!$bNow || $bNow['prop_key'] !== $b['prop_key']) {
+        book_unlock($b['prop_key']);
+        json_out(['error' => 'The booking changed. Refresh before recording payment.'], 409);
     }
+    $b = $bNow;
     // COMPARE BEFORE WRITING. This action stores an ABSOLUTE figure the page worked out
     // from what it last loaded, so a payment recorded since (a second tap on the bank
     // page, a card payment, another device) made it stale, and writing it erased the
@@ -1094,72 +1112,70 @@ if ($action === 'set_payment') {
     }
 
     $prevDep = round((float) ($b['deposit_paid'] ?? 0), 2);
-    db()
-        ->prepare('UPDATE bookings SET payment=?, deposit_paid=?, payment_method=?, payment_date=? WHERE id=?')
-        ->execute([$status, $dep, $method, $date ?: null, $id]);
-    // EACH MANUAL RECEIPT IS ITS OWN DATED LEDGER ROW (migration-129). The rental
-    // part of an increase only — the refundable deposit is a holding, not income,
-    // and stays off the ledger as it does on the card rail. Income allocation
-    // (accounts.php) reads these dates, so a cash deposit in March and a transfer
-    // in April land in their own tax years, and a cancelled cash stay keeps its
-    // retained income on the books. A correction DOWN writes nothing: allocation
-    // is always capped by deposit_paid, so a surplus row cannot inflate income.
-    $rentalCap = booking_rental_price($b);
-    if ($rentalCap <= 0) {
-        $rentalCap = (float) $total;
-    }
-    $newRental = round(min($dep, $rentalCap), 2) - round(min($prevDep, $rentalCap), 2);
-    // A CARD payment typed in by hand is not a cash fact: the webhook or
-    // record_square_payment books the real card row, and a manual twin would
-    // count it twice. Its money still reaches the books through deposit_paid.
-    $isCardEntry = payment_rail(array_merge($b, ['payment_method' => $method])) === 'card';
-    // MONEY ALREADY RECORDED KEEPS ITS DATE. Income with no ledger row (recorded with
-    // the booking, or before migration-129) is dated only by payment_date, which the
-    // UPDATE above has just moved to this payment's day: £300 taken in March moved into
-    // October, and a closed tax year changed. It gets a row on its own date first.
-    // Not for money recorded as a card: its own card row is coming (the rule above).
-    $oldDate = substr((string) ($b['payment_date'] ?? ''), 0, 10);
-    if ($date && preg_match('/^\d{4}-\d{2}-\d{2}$/', $oldDate) && $oldDate !== $date && $prevDep > 0.005
-        && payment_rail($b) !== 'card') {
-        $undated = round(min($prevDep, $rentalCap) - ledger_rental_net($id), 2);
-        if ($undated > 0.005) {
-            insert_manual_row($id, $undated, $oldDate, $b, (string) ($b['payment_method'] ?? ''));
-        }
-    }
-    if ($newRental < -0.005) {
-        // A CORRECTION DOWN (or back to Unpaid) shrinks the newest manual rows by
-        // the same amount, so the ledger, the invoice and a later cancellation's
-        // retained income never keep money that was recorded by mistake.
-        $toRemove = round(-$newRental, 2);
-        try {
-            $mq = db()->prepare("SELECT id, amount FROM payments WHERE booking_id = ? AND kind = 'manual' ORDER BY created_at DESC, id DESC");
-            $mq->execute([$id]);
-            foreach ($mq->fetchAll() as $mr) {
-                if ($toRemove <= 0.005) {
-                    break;
-                }
-                $amt = round((float) $mr['amount'], 2);
-                if ($amt <= $toRemove + 0.005) {
-                    db()->prepare('DELETE FROM payments WHERE id = ?')->execute([(int) $mr['id']]);
-                    $toRemove = round($toRemove - $amt, 2);
-                } else {
-                    db()->prepare('UPDATE payments SET amount = ? WHERE id = ?')->execute([round($amt - $toRemove, 2), (int) $mr['id']]);
-                    $toRemove = 0.0;
+    try {
+        db_transaction(static function () use ($status, $dep, $method, $date, $id, $b, $prevDep, $total) {
+            db()
+                ->prepare('UPDATE bookings SET payment=?, deposit_paid=?, payment_method=?, payment_date=? WHERE id=?')
+                ->execute([$status, $dep, $method, $date ?: null, $id]);
+            // EACH MANUAL RECEIPT IS ITS OWN DATED LEDGER ROW (migration-129). The rental
+            // part of an increase only — the refundable deposit is a holding, not income,
+            // and stays off the ledger as it does on the card rail. Income allocation
+            // (accounts.php) reads these dates, so a cash deposit in March and a transfer
+            // in April land in their own tax years, and a cancelled cash stay keeps its
+            // retained income on the books. A correction DOWN writes nothing: allocation
+            // is always capped by deposit_paid, so a surplus row cannot inflate income.
+            $rentalCap = booking_rental_price($b);
+            if ($rentalCap <= 0) {
+                $rentalCap = (float) $total;
+            }
+            $newRental = round(min($dep, $rentalCap), 2) - round(min($prevDep, $rentalCap), 2);
+            // A CARD payment typed in by hand is not a cash fact: the webhook or
+            // record_square_payment books the real card row, and a manual twin would
+            // count it twice. Its money still reaches the books through deposit_paid.
+            $isCardEntry = payment_rail(array_merge($b, ['payment_method' => $method])) === 'card';
+            // MONEY ALREADY RECORDED KEEPS ITS DATE. Income with no ledger row (recorded with
+            // the booking, or before migration-129) is dated only by payment_date, which the
+            // UPDATE above has just moved to this payment's day: £300 taken in March moved into
+            // October, and a closed tax year changed. It gets a row on its own date first.
+            // Not for money recorded as a card: its own card row is coming (the rule above).
+            $oldDate = substr((string) ($b['payment_date'] ?? ''), 0, 10);
+            if ($date && preg_match('/^\d{4}-\d{2}-\d{2}$/', $oldDate) && $oldDate !== $date && $prevDep > 0.005
+                && payment_rail($b) !== 'card') {
+                $undated = round(min($prevDep, $rentalCap) - ledger_rental_net($id), 2);
+                if ($undated > 0.005) {
+                    insert_manual_row($id, $undated, $oldDate, $b, (string) ($b['payment_method'] ?? ''));
                 }
             }
-        } catch (\Throwable $e) {
-        }
+            if ($newRental < -0.005) {
+                // A CORRECTION DOWN (or back to Unpaid) shrinks the newest manual rows by
+                // the same amount, so the ledger, the invoice and a later cancellation's
+                // retained income never keep money that was recorded by mistake.
+                $toRemove = round(-$newRental, 2);
+                $mq = db()->prepare("SELECT id, amount FROM payments WHERE booking_id = ? AND kind = 'manual' ORDER BY created_at DESC, id DESC");
+                $mq->execute([$id]);
+                foreach ($mq->fetchAll() as $mr) {
+                    if ($toRemove <= 0.005) {
+                        break;
+                    }
+                    $amt = round((float) $mr['amount'], 2);
+                    if ($amt <= $toRemove + 0.005) {
+                        db()->prepare('DELETE FROM payments WHERE id = ?')->execute([(int) $mr['id']]);
+                        $toRemove = round($toRemove - $amt, 2);
+                    } else {
+                        db()->prepare('UPDATE payments SET amount = ? WHERE id = ?')->execute([round($amt - $toRemove, 2), (int) $mr['id']]);
+                        $toRemove = 0.0;
+                    }
+                }
+            }
+            if ($newRental > 0.005 && $date && !$isCardEntry) {
+                $mid = 'manual-' . bin2hex(random_bytes(8));
+                insert_payment_row($id, $mid, 'manual', round($newRental, 2), 'MANUAL', $b['name'] ?? '', $b['prop_key'] ?? '', $method !== '' ? $method : '');
+                db()->prepare('UPDATE payments SET created_at = ? WHERE square_payment_id = ?')->execute([$date . ' 12:00:00', $mid]);
+            }
+        });
+    } finally {
+        book_unlock($b['prop_key'] ?? '');
     }
-    if ($newRental > 0.005 && $date && !$isCardEntry) {
-        try {
-            $mid = 'manual-' . bin2hex(random_bytes(8));
-            insert_payment_row($id, $mid, 'manual', round($newRental, 2), 'MANUAL', $b['name'] ?? '', $b['prop_key'] ?? '', $method !== '' ? $method : '');
-            db()->prepare('UPDATE payments SET created_at = ? WHERE square_payment_id = ?')->execute([$date . ' 12:00:00', $mid]);
-        } catch (\Throwable $e) {
-            // un-migrated enum: the cumulative figure above still stands
-        }
-    }
-    book_unlock($b['prop_key'] ?? '');
     // When money came in (recorded amount went UP), log it as a clear payment
     // event ("a deposit/payment has been made") rather than a vague status change.
     if ($dep > $prevDep + 0.001) {
@@ -2575,7 +2591,20 @@ if ($action === 'hub_bundle') {
     } catch (\Throwable $e) {
         // activity_log not migrated yet -> feed shows the ledger alone
     }
-    json_out(['ok' => true, 'payments' => $payments, 'events' => $events]);
+    $facts = null;
+    if (!empty($in['archivedFacts'])) {
+        $query = db()->prepare('SELECT b.terms_accepted_at, b.terms_version, b.no_dogs_at, g.guest_count, g.submitted_at
+            FROM bookings b LEFT JOIN guest_registrations g ON g.booking_id=b.id WHERE b.id=?');
+        $query->execute([$id]);
+        if ($row = $query->fetch()) {
+            $facts = [
+                'termsAcceptedAt' => $row['terms_accepted_at'] ?? '', 'termsVersion' => $row['terms_version'] ?? '',
+                'noDogsAt' => $row['no_dogs_at'] ?? '', 'regSubmitted' => !empty($row['submitted_at']),
+                'regCount' => (int) $row['guest_count'],
+            ];
+        }
+    }
+    json_out(['ok' => true, 'payments' => $payments, 'events' => $events, 'facts' => $facts]);
 }
 
 // Everything the activity log recorded about ONE booking — created, edited,

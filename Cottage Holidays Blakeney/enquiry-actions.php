@@ -235,58 +235,66 @@ function enquiry_approve($id, $priceOverride = null, $plan = [])
     $agreedTotal = $priceOverride !== null ? $priceOverride : $p['total'];
     $today = date('Y-m-d');
 
-    db()
-        ->prepare(
-            'INSERT INTO bookings
-        (prop_key,name,email,phone,address,postcode,check_in,check_out,check_in_time,check_out_time,adults,children,notes,payment,
-         agreed_total,agreed_per_night,agreed_nights,agreed_nightly,agreed_booking_fee,agreed_txn_pct,agreed_txn_fee,agreed_on,
-         terms_accepted_at,terms_version,sms_opt_in,price_override,no_dogs_at,
-         deposit_pct_override,deposit_amount_override,balance_due_date)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-        )
-        ->execute([
-            $e['prop_key'],
-            $e['name'],
-            $e['email'],
-            $e['phone'],
-            $e['address'] ?? '',
-            $e['postcode'] ?? '',
-            $e['check_in'],
-            $e['check_out'],
-            $e['check_in_time'],
-            $e['check_out_time'],
-            $e['adults'],
-            $e['children'],
-            $e['message'] ?: 'Approved from enquiry inbox.',
-            'unpaid',
-            $agreedTotal,
-            $p['perNight'],
-            $p['nights'],
-            $p['nightly'],
-            $p['damagesDeposit'],
-            $p['transactionPct'],
-            $p['txFee'],
-            $today,
-            $e['terms_accepted_at'] ?? null,
-            $e['terms_version'] ?? null,
-            $e['sms_opt_in'] ?? 0,
-            $priceOverride,
-            // Approval DELETES the enquiry, so this is the only chance to keep the
-            // declaration — by arrival, when it matters, there would be nowhere left
-            // to look it up.
-            $e['no_dogs_at'] ?? null,
-            // The plan agreed with the enquirer, so the payment request that
-            // goes out moments later is derived from IT and not the site
-            // standard. Nulls = standard, exactly as the Add form stores it.
-            $planPct,
-            $planAmt,
-            $planDue,
-        ]);
-    $bookingId = db()->lastInsertId();
-    db()
-        ->prepare('DELETE FROM enquiries WHERE id = ?')
-        ->execute([$id]);
-    book_unlock($e['prop_key']); // free before the (slower) email send
+    try {
+        $bookingId = db_transaction(static function () use ($e, $agreedTotal, $p, $today, $priceOverride, $planPct, $planAmt, $planDue, $id) {
+            db()
+                ->prepare(
+                    'INSERT INTO bookings
+                (prop_key,name,email,phone,address,postcode,check_in,check_out,check_in_time,check_out_time,adults,children,notes,payment,
+                 agreed_total,agreed_per_night,agreed_nights,agreed_nightly,agreed_booking_fee,agreed_txn_pct,agreed_txn_fee,agreed_on,
+                 terms_accepted_at,terms_version,sms_opt_in,price_override,no_dogs_at,
+                 deposit_pct_override,deposit_amount_override,balance_due_date)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                )
+                ->execute([
+                    $e['prop_key'],
+                    $e['name'],
+                    $e['email'],
+                    $e['phone'],
+                    $e['address'] ?? '',
+                    $e['postcode'] ?? '',
+                    $e['check_in'],
+                    $e['check_out'],
+                    $e['check_in_time'],
+                    $e['check_out_time'],
+                    $e['adults'],
+                    $e['children'],
+                    $e['message'] ?: 'Approved from enquiry inbox.',
+                    'unpaid',
+                    $agreedTotal,
+                    $p['perNight'],
+                    $p['nights'],
+                    $p['nightly'],
+                    $p['damagesDeposit'],
+                    $p['transactionPct'],
+                    $p['txFee'],
+                    $today,
+                    $e['terms_accepted_at'] ?? null,
+                    $e['terms_version'] ?? null,
+                    $e['sms_opt_in'] ?? 0,
+                    $priceOverride,
+                    // Approval DELETES the enquiry, so this is the only chance to keep the
+                    // declaration — by arrival, when it matters, there would be nowhere left
+                    // to look it up.
+                    $e['no_dogs_at'] ?? null,
+                    // The plan agreed with the enquirer, so the payment request that
+                    // goes out moments later is derived from IT and not the site
+                    // standard. Nulls = standard, exactly as the Add form stores it.
+                    $planPct,
+                    $planAmt,
+                    $planDue,
+                ]);
+            $bookingId = db()->lastInsertId();
+            $delete = db()->prepare('DELETE FROM enquiries WHERE id = ?');
+            $delete->execute([$id]);
+            if ($delete->rowCount() !== 1) {
+                throw new RuntimeException('This enquiry has already been dealt with.');
+            }
+            return $bookingId;
+        });
+    } finally {
+        book_unlock($e['prop_key']);
+    }
 
     // A booking was born — record it like the manual-add path does, so the
     // audit trail covers bookings however they're created.

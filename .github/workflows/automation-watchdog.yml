@@ -1,0 +1,34 @@
+name: Audit daily automation
+on:
+  schedule:
+    - cron: '31 22 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the recovery schedule ran today
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/daily-jobs.yml/runs?event=schedule&branch=main&per_page=10" |
+            jq -e --arg today "$(date -u +%F)" 'any(.workflow_runs[]; (.created_at | startswith($today)) and .conclusion == "success")' >/dev/null
+      - name: Check today's completion, job results and backup health without dispatching work
+        if: always()
+        env:
+          APP_SECRET: ${{ secrets.APP_SECRET }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          SITE_URL: ${{ secrets.SITE_URL }}
+          WATCHDOG: 'true'
+          CHECK_ONLY: 'true'
+        run: bash .github/scripts/daily-jobs.sh

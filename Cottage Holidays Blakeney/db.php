@@ -3232,14 +3232,34 @@ function booking_ledger_net($bookingId)
 // of bookings, 216 of the boot's 262 statements. A list reads every booking's figure in
 // one grouped query between warm and forget; outside that window booking_ledger_net
 // asks the table as before, so nothing that writes a payment can read a stale figure.
-function booking_ledger_warm(): void
+function booking_ledger_warm(?array $ids = null): void
 {
+    $where = $ids === null ? '' : ' WHERE booking_id IN (' . (implode(',', array_map('intval', $ids)) ?: '0') . ')';
     $map = [];
-    foreach (db()->query('SELECT booking_id, ' . BOOKING_LEDGER_NET_SQL . ' AS net FROM payments GROUP BY booking_id') as $r) {
+    foreach (db()->query('SELECT booking_id, ' . BOOKING_LEDGER_NET_SQL . ' AS net FROM payments' . $where . ' GROUP BY booking_id') as $r) {
         $map[(int) $r['booking_id']] = round(max(0, (float) $r['net']), 2);
     }
     $GLOBALS['__chb_ledger_net'] = $map;
 }
+// Compose small database-only operations. The outermost caller owns rollback.
+function db_transaction(callable $work)
+{
+    $pdo = db();
+    if ($pdo->inTransaction()) {
+        return $work();
+    }
+    $pdo->beginTransaction();
+    try {
+        $result = $work();
+        $pdo->commit();
+        return $result;
+    } finally {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+    }
+}
+
 function booking_ledger_forget(): void
 {
     unset($GLOBALS['__chb_ledger_net']);

@@ -22,6 +22,9 @@ $row = is_array($in) ? perf_sample_clean($in, (string) ($_SERVER['HTTP_USER_AGEN
 if ($row === null) {
     json_out(['error' => 'No figures in that.'], 400);
 }
+if ($kind !== 'o' && $row['land'] === 'c' && is_string($in['cottage'] ?? null)) {
+    $row['cottage'] = $in['cottage'];
+}
 $all = PERF_ALL_PER_HOUR; // an hour that cannot be counted (not migrated yet) keeps nothing
 try {
     $all = (int) db()->query('SELECT COUNT(*) FROM perf_samples WHERE created_at > (NOW() - INTERVAL 1 HOUR)')->fetchColumn();

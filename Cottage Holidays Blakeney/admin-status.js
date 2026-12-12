@@ -217,7 +217,9 @@ function spPerfHtml(r) {
             <div class="sp-fold"${open ? '' : ' hidden'}><div class="sp-foldin">${items || '<div class="sp-item sp-none">Nothing measured yet.</div>'}${trace}</div></div>
         </div>`;
     }).join('');
-    return `<section class="sp-sec" id="sp-perf"><h2 class="sp-cap"><span>Real visitors</span><span class="sp-capnote">this week</span></h2><div class="sp-card sp-syslist">${rows}</div></section>`;
+    const cottages = (p.cottages || []).map((c) =>
+        `<div class="sp-item"><span class="sp-ilabel">${escapeHtml(propertyMeta[c.key]?.name || c.key)}</span><span class="sp-inote">LCP p75 · ${Number(c.p75)} ms · ${Number(c.n)} visits</span></div>`).join('');
+    return `<section class="sp-sec" id="sp-perf"><h2 class="sp-cap"><span>Real visitors</span><span class="sp-capnote">this week</span></h2><div class="sp-card sp-syslist">${rows}${cottages}</div></section>`;
 }
 // THIS WEEK — the warnings, grouped and judged. Tapping a day narrows the list.
 function spWeekHtml() {
@@ -334,6 +336,7 @@ function spHtml(r, reveal) {
         }
         h += '</div></section>';
     }
+    h += spRecoveryHtml(ins);
     const st = ins.storage;
     if (st) {
         const tot = (st.uploadsBytes || 0) + (st.dbBytes || 0);
@@ -341,6 +344,7 @@ function spHtml(r, reveal) {
         h += `<section class="sp-sec"><h2 class="sp-cap"><span>Storage</span></h2><div class="sp-card sp-store">
             <span class="sp-stot"><span class="sp-sbig">${spMB(tot)}</span><span class="sp-ssub">used${st.grew30d != null ? ' · grew ' + spMB(st.grew30d) + ' this month' : ''}</span></span>
             <span class="sp-sbar" aria-hidden="true"><span class="sp-sup" style="width:${up.toFixed(1)}%"></span><span class="sp-sdb" style="width:${(100 - up).toFixed(1)}%"></span></span>
+            ${st.next90 != null ? `<span class="sp-ssub">Estimated in 90 days · ${spMB(st.next90)}</span>` : ''}
             <span class="sp-slegend"><span><i class="sp-sk is-up"></i>Photos &amp; uploads ${spMB(st.uploadsBytes)}</span><span><i class="sp-sk is-db"></i>Database ${spMB(st.dbBytes)}</span></span>
         </div></section>`;
     }
@@ -466,3 +470,57 @@ async function runStatusDiagnostics() {
     body.innerHTML = spHtml(r, !still);
     if (!still) spReveal(r);
 }
+
+function spRecoveryHtml(ins) {
+    const automation = ins.automation || {};
+    const days = automation.history || [];
+    const item = (label, note) => `<div class="sp-item"><span class="sp-ilabel">${escapeHtml(label)}</span><span class="sp-inote">${escapeHtml(note)}</span></div>`;
+    let html = '';
+    if (days.length) {
+        const timeline = days.map((d) => item(d.day + (d.time ? ' · ' + d.time : ''), [d.state, d.origin].filter(Boolean).join(' · '))).join('');
+        html += `<section class="sp-sec"><h2 class="sp-cap">Daily jobs · UTC</h2><div class="sp-card">
+            <details><summary class="sp-item">${escapeHtml(days[0].state)} · See daily history</summary>${timeline}</details>
+            ${item('External monitor', automation.external ? 'Configured' : 'Off')}
+            <div class="sp-item"><button class="sp-on" type="button" data-act="spJobPreview">Preview outstanding jobs</button></div>
+            <div id="sp-outstanding" aria-live="polite"></div></div></section>`;
+    }
+    if (ins.backup) {
+        const b = ins.backup.health || {};
+        const date = (v) => v ? String(v).slice(0, 10) : 'No record';
+        html += `<section class="sp-sec"><h2 class="sp-cap">Recovery</h2><div class="sp-card">${
+            item('Database snapshot', date(ins.backup.at)) +
+            item('Critical tables restored', date(b.lastRestore)) +
+            item('All tables restored', date(b.lastFullRestore)) +
+            item('Encrypted email accepted', date(b.lastSent)) +
+            item('Offsite archive verified', b.archiveEnabled ? (b.archiveOk ? date(b.lastArchive) : 'Needs review') : 'Off') +
+            item('Photos archived', date(b.lastPhotos))
+        }</div></section>`;
+    }
+    return html;
+}
+
+chbAct('spJobPreview', async function () {
+    const panel = document.getElementById('sp-outstanding');
+    if (!panel) return;
+    panel.textContent = 'Checking today’s jobs…';
+    try {
+        const r = await apiPost('cron.php', { action: 'preview' });
+        panel.innerHTML = r.remaining.map((j) => `<div class="sp-item">
+            <span class="sp-ilabel">${escapeHtml(j.label)} · ${escapeHtml(j.state)}</span>
+            ${j.retry ? `<button type="button" class="sp-on" ${chbAttrs('spRetryJob', r.day + '/' + Number(j.retry))}>Retry</button>` : ''}</div>`).join('') || 'All jobs accounted for today.';
+    } catch (e) {
+        panel.textContent = e.message || 'Could not load jobs.';
+    }
+});
+chbAct('spRetryJob', async function (el, ev, key) {
+    if (el.disabled || !(await glassConfirm(el.closest('.sp-item').querySelector('.sp-ilabel').textContent, 'Retry this job'))) return;
+    el.disabled = true;
+    const [day, attempt] = key.split('/');
+    try {
+        const r = await apiPost('cron.php', { action: 'retry', confirm: true, day, attempt: Number(attempt) });
+        toast(r.failed ? 'Job still needs review.' : 'Job complete.');
+    } catch (e) {
+        toast(e.message || 'Review the latest status before retrying.', 'error');
+    }
+    await runStatusDiagnostics();
+});

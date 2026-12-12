@@ -243,7 +243,7 @@ const freePort = () => new Promise((resolve) => {
 
     // What each screen reads. The owner's boot is asked twice: as a first visit, and
     // naming the parts it holds (what every later visit sends).
-    const boot = await call('owner', 'GET', '/admin-bootstrap.php');
+    const boot = await call('owner', 'GET', '/admin-bootstrap.php?sync=1');
     const have = Object.entries((boot.json && boot.json.hashes) || {}).map(([k, h]) => `${k}.${h}`).join(',');
     // "Nothing new": each list asked naming the copy the page holds, as the Inbox asks on
     // every visit (CLAUDE.md '"Nothing new" costs almost nothing').
@@ -261,8 +261,8 @@ const freePort = () => new Promise((resolve) => {
         // The page itself: home.php writes the first screen from the live list, the content it
         // names and every review's figures (CLAUDE.md, "The page before the script").
         ['visitor home page', 'visitor', 'GET', '/home.php'],
-        ['owner boot', 'owner', 'GET', '/admin-bootstrap.php'],
-        ['owner boot, parts held', 'owner', 'GET', '/admin-bootstrap.php?have=' + encodeURIComponent(have)],
+        ['owner boot', 'owner', 'GET', '/admin-bootstrap.php?sync=1'],
+        ['owner boot, parts held', 'owner', 'GET', '/admin-bootstrap.php?sync=1&have=' + encodeURIComponent(have)],
         ['owner settings', 'owner', 'POST', '/content.php', { action: 'get_all' }],
         ['owner chat list', 'owner', 'POST', '/messages.php', { action: 'threads' }],
         ['owner email log', 'owner', 'POST', '/bookings.php', { action: 'email_logs' }],
@@ -270,6 +270,8 @@ const freePort = () => new Promise((resolve) => {
         ['owner chat list, nothing new', 'owner', 'POST', '/messages.php', { action: 'threads', have: hThreads }],
         ['owner archived chats, nothing new', 'owner', 'POST', '/messages.php', { action: 'threads', archived: 1, have: hArch }],
         ['owner Payments', 'owner', 'POST', '/money.php', { action: 'summary' }],
+        ['owner Payments, repeat', 'owner', 'POST', '/money.php', { action: 'summary', snapshot: true }],
+        ['owner analytics, repeat', 'owner', 'GET', '/track.php?action=summary&days=30&snapshot=1'],
         ['owner analytics', 'owner', 'GET', '/track.php?action=summary&days=30'],
         ['owner activity log', 'owner', 'POST', '/activity-log.php', { action: 'list', category: 'all', q: '', limit: 150 }],
         ['owner activity week', 'owner', 'POST', '/activity-log.php', { action: 'summary' }],
@@ -319,11 +321,11 @@ const freePort = () => new Promise((resolve) => {
     const touch = (...names) => `INSERT INTO ${db}.content (item_key, item_value) VALUES ${names.map((n) => `('stamp-${n}', '1')`).join(', ')} ON DUPLICATE KEY UPDATE item_value = CAST(item_value AS UNSIGNED) + 1`;
     const CHANGED = [
         ['owner boot, one booking changed', async () => {
-            const j = (await call('owner', 'GET', '/admin-bootstrap.php')).json || {};
+            const j = (await call('owner', 'GET', '/admin-bootstrap.php?sync=1')).json || {};
             sql(`UPDATE ${db}.bookings SET notes = CONCAT(COALESCE(notes, ''), ' .') WHERE id = ${someBooking}`);
             // Naming every part it holds, as the page does.
             const have = Object.entries(j.hashes || {}).map(([k, h]) => `${k}.${h}`).join(',');
-            return ['GET', '/admin-bootstrap.php?have=' + encodeURIComponent(have) + '&haveb=' + encodeURIComponent(claimOf(j.bookings)), undefined, (r) => !!(r.json && r.json.bookings && r.json.bookings.delta === true)];
+            return ['GET', '/admin-bootstrap.php?sync=1&have=' + encodeURIComponent(have) + '&haveb=' + encodeURIComponent(claimOf(j.bookings)), undefined, (r) => !!(r.json && r.json.bookings && r.json.bookings.delta === true)];
         }],
         ['owner email log, one email sent', async () => {
             const j = (await call('owner', 'POST', '/bookings.php', { action: 'email_logs' })).json || {};
@@ -581,7 +583,7 @@ const freePort = () => new Promise((resolve) => {
         sql(`INSERT INTO ${db}.messages (thread_id, sender_role, body, read_by_admin, read_by_guest, created_at) VALUES (${someThread}, 'guest', 'And another', 0, 0, NOW())` + ';\n' + touch('messages'));
         const merged = await page.evaluate(async () => {
             const ab = await abFetch();
-            const full = await apiGet('admin-bootstrap.php');
+            const full = await apiGet('admin-bootstrap.php?sync=1');
             const logs = await apiPostHeld('email_logs', 'bookings.php', { action: 'email_logs' });
             const logsFull = await apiPost('bookings.php', { action: 'email_logs' });
             const threads = await apiPostHeld('threads:0', 'messages.php', { action: 'threads', archived: 0 });

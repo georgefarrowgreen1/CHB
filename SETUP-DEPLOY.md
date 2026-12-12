@@ -56,10 +56,12 @@ The workflow targets `main`. Select **Actions → Deploy to IONOS → Run workfl
 ## Daily automation
 
 Keep the daily IONOS task in place. GitHub Actions also checks the site's
-completion record at 09:17 and 14:17 UTC. If today's run is missing, it starts
+completion record at 09:17, 14:17 and 20:17 UTC. If today's run is missing, it starts
 the usual jobs in order and checks that the site recorded completion.
 Both schedulers use the same database lock and skip a completed UTC day.
-An explicit manual run from the back office still works.
+At 22:31 UTC a separate read-only audit checks the GitHub schedule, the host check-in and completion. To cover an outage of GitHub itself, set `CRON_HEARTBEAT_URL` in the private server configuration to an independent monitoring service. The host pings it only after a clean run.
+
+**Manage → Status → Daily jobs** shows up to 14 UTC dates, including missed days. Preview today's outstanding work before acting. Only a confirmed failure of database updates or calendar import can be retried individually. The server rechecks the attempt under the daily lock. Older gaps require review in the activity log.
 
 The **Check daily automation** workflow uses the deploy's existing site URL
 and job key settings. In Actions, **Run workflow** defaults to checking only.
@@ -69,13 +71,23 @@ Check the CHB activity log for individual failures before intervening.
 A completed run with a failing job is recorded as a warning and the workflow
 doesn't submit the whole batch again.
 
-In **Manage → Status → Automation**, check the most recent attempt for each job. The start time, duration and result stay in the database for 90 days. A resumed day skips claimed work. An interrupted collection can have taken payment, so reconcile it before sending a reminder. A definite migration failure or an explicitly safe backup failure can retry once in the dispatcher. Both daily checks flag failed jobs, including failures in a run that recorded a heartbeat.
+In **Manage → Status → Automation**, check the most recent attempt for each job. The start time, duration and result stay in the database for 90 days. A resumed day skips claimed work. An interrupted collection can have taken payment, so reconcile it before sending a reminder. A definite migration failure or an explicitly safe backup failure can retry once in the dispatcher. The daily checks flag failed jobs, including failures in a run that recorded a heartbeat.
 
 ## Backup recovery
 
 The first scheduled run each ISO week checks a consistent database snapshot. It verifies the saved bytes and tests restoring bookings, guests, properties and payments into temporary tables scoped to that connection. Missing temporary-table permission leaves the snapshot available and the restore check unconfirmed. The integration suite separately restores a full synthetic dump into a disposable database and compares every table's row count.
 
 Status distinguishes a verified snapshot from a successful restore check and an encrypted copy accepted by the mail service. Acceptance cannot prove inbox delivery. Keep the passphrase separately. Check the backup inbox and download the uploads archive separately. A failed uploads archive can retry without sending the database copy again. The daily workflow flags a missing or stale confirmation after the first recorded backup check.
+
+Once per month the backup process rehearses every table. Deploys can also complete that check without sending anything or moving the weekly marker. MySQL cannot create full-text indexes on temporary InnoDB tables, so the rehearsal checks the data in those tables separately. Use the empty-database integration test for index and schema recovery.
+
+### Optional encrypted storage
+
+The external archive is off by default. In the host's private `config.php`, set `CHB_ARCHIVE_URL` to a dedicated HTTPS WebDAV directory, `CHB_ARCHIVE_TOKEN` to its bearer token and `CHB_ARCHIVE_KEY` to a separate random 32-byte key encoded as 64 hexadecimal characters. Keep the key in an independent recovery store. Keep the site's original configuration available separately to recover private photo and guest data. Choose a provider approved for guest data and configure retention there. Retain blocks for as long as any index needs them.
+
+Each snapshot stores authenticated AES-256-GCM blocks and an encrypted `.index`. Unchanged photos are read back and verified without another upload. An interrupted upload cannot create a valid index for a partial snapshot. Preserve older indexes and their blocks when changing keys.
+
+To rehearse recovery offline, download the chosen index and the blocks to one local folder. With the matching `CHB_ARCHIVE_KEY` in the local environment, run `php .github/scripts/restore-archive.php /path/to/FILE.index /new/recovery-folder`. The tool verifies hashes and writes files to a new private directory. Import the decompressed SQL into an empty recovery database. Run migrations there to recreate change tracking, then check stays, payment totals and private photos before switching the site.
 
 ## Database migrations
 
@@ -84,6 +96,14 @@ Each deploy and the daily scheduler run `migrate.php`. The tool records applied 
 ## Performance
 
 Status summarises slow requests over seven UTC dates. Thresholds are 500 ms for public data, 800 ms for the public bootstrap and page routes using the shared database connection, and 1,500 ms for selected back-office endpoints. An individual database statement reaching 250 ms also counts. Only aggregate counts and maximum times by route are stored for 30 days.
+
+Owner sync uses transactional triggers when the host allows them. One changed booking refreshes its range of 32 IDs. A missing trigger activates the checksum reader. Status projects storage after at least seven samples. Payments can reuse a report for 30 seconds while its inputs match. Analytics can reuse an aggregate for 60 seconds. The booking and payment write paths always read current data.
+
+### Release checks
+
+Within the app folder run `node run-checks.js`. Focused checks are available via `--only=booking`, `--only=payments` or `--only=calendar`. From the repository root, run `bash .github/scripts/stage-site.sh "Cottage Holidays Blakeney" /tmp/chb-release` followed by `node .github/scripts/test-built-ui.js /tmp/chb-release`. The latter compares phone and desktop screenshots, checks transfer limits and loads each feature. It uses local fixtures.
+
+The release compares SHA-256 hashes with the previous build and uploads changed files. Versioned feature scripts go first. Previous release directories remain available for open pages. Full rollback remains available for the shared PHP web root. The release marker is published after public checks. Review the separate restore and scheduler results even on a successful deploy.
 
 ## Notes & troubleshooting
 

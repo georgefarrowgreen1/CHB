@@ -10061,7 +10061,7 @@ async function abFetch() {
     const sent = Object.assign({}, __abHeld); // what this ask names, for a delta to merge into
     const have = abHeldAsk();
     const bk = have ? heldClaim(sent.bookings) : '';
-    const ab = await apiGet('admin-bootstrap.php' + (have ? '?have=' + encodeURIComponent(have) + (bk ? '&haveb=' + encodeURIComponent(bk) : '') : ''));
+    const ab = await apiGet('admin-bootstrap.php' + (have ? '?have=' + encodeURIComponent(have) + (bk ? '&haveb=' + encodeURIComponent(bk) : '') + '&sync=1' : '?sync=1'));
     if (!ab || !ab.ok) return null;
     abHeldResolve(ab, sent);
     return ab;
@@ -11518,10 +11518,11 @@ async function openBookingHub(bookingId, quiet) {
     // the fetches it replaces: a slow response never paints another booking's
     // hub. The single-purpose endpoints still exist for their other callers.
     {
-        apiPost('bookings.php', { action: 'hub_bundle', id: dbId })
+        apiPost('bookings.php', { action: 'hub_bundle', id: dbId, archivedFacts: !!b.archivedFacts })
             .then((r) => {
                 if (__hubBookingId !== bookingId) return;
                 __hubBundle = { id: bookingId, r: r || {} };
+                if (b.archivedFacts && r?.facts) renderBookingHub();
                 hubBundlePaint(bookingId);
             })
             .catch(() => {
@@ -12237,7 +12238,9 @@ function hubBundlePaint(bookingId) {
 function renderBookingHub() {
     const el = document.getElementById('booking-hub-content');
     if (!el) return;
-    const b = findBookingById(__hubBookingId);
+    const record = findBookingById(__hubBookingId);
+    const extra = record?.archivedFacts && __hubBundle?.id === __hubBookingId ? __hubBundle.r?.facts : null;
+    const b = extra ? { ...record, ...extra, archivedFacts: false } : record;
     if (!b) {
         el.innerHTML = '<div class="bhub-empty" style="margin-top:30px;">This booking is no longer here.</div>';
         return;
@@ -12581,10 +12584,10 @@ function renderBookingHub() {
     // inside show red (a green summary over a red row is a contradiction). ----
     const regOkForSum = b.regSubmitted && bookingRegComplete(b);
     const missingFacts = [!b.termsAcceptedAt, !b.noDogsAt, !regOkForSum].filter(Boolean).length;
-    const guestSum = missingFacts === 0
+    const guestSum = b.archivedFacts ? 'Archived details' : missingFacts === 0
         ? stCap('ok', 'All recorded')
         : stCap('warn', missingFacts + ' not recorded');
-    const guestFold = `
+    const guestFold = b.archivedFacts ? '<div class="bhub-mut">Waiting for archived details. Reopen the stay to retry.</div>' : `
             <div class="bhub-mut bhub-facts">${nights} night${nights === 1 ? '' : 's'}${b.guests ? ' · ' + escapeHtml(b.guests) : ''}</div>
             ${noContact}
             <div class="bhub-kvs">
@@ -12820,8 +12823,7 @@ async function hubRefundPicker(bookingId) {
     // rental-only figure beside a ledger row saying the card took more.
     const carriedOf = (p) => Math.max(0, Number(p.deposit_carried) || 0);
     if (list.length === 1) {
-        refundPayment(bookingId, list[0].square_payment_id, parseFloat(list[0].amount), carriedOf(list[0]));
-        return;
+        return refundPayment(bookingId, list[0].square_payment_id, parseFloat(list[0].amount), carriedOf(list[0]));
     }
     const vals = await glassForm(
         'Which card payment are you refunding?',
@@ -12838,7 +12840,7 @@ async function hubRefundPicker(bookingId) {
     );
     if (!vals) return;
     const pick = list[parseInt(vals.which, 10)];
-    if (pick) refundPayment(bookingId, pick.square_payment_id, parseFloat(pick.amount), carriedOf(pick));
+    if (pick) return refundPayment(bookingId, pick.square_payment_id, parseFloat(pick.amount), carriedOf(pick));
 }
 
 // Guest-register (UK 1972 Order) helpers — open the token form to view/edit the
@@ -18987,7 +18989,7 @@ async function pmLoad(expectNew) {
     const before = new Set(__pmAct.map((e) => e.id));
     const summary = (async () => {
         try {
-            const r = await apiPost('money.php', { action: 'summary' });
+            const r = await apiPost('money.php', { action: 'summary', snapshot: true });
             if (stamp !== __pmStamp) return;
             __pm = r;
             __pmErr = false;
@@ -24820,10 +24822,14 @@ function needsYouExpand() {
 // put new prose HERE, above the declaration, never inside the body.
 // ONE DUTY LIST PER RENDER: the strip, the rail and the badge share the first answer;
 // the scope ends with the render, so a swipe or a save straight after asks afresh.
-function renderNeedsYou() {
-    if (__nyScope) return renderNeedsYouOnce();
+// Share a single duty calculation across panels painted synchronously.
+function withDutyFrame(paint) {
+    if (__nyScope) return paint();
     __nyScope = { list: null };
-    try { return renderNeedsYouOnce(); } finally { __nyScope = null; }
+    try { return paint(); } finally { __nyScope = null; }
+}
+function renderNeedsYou() {
+    return withDutyFrame(renderNeedsYouOnce);
 }
 /** @type {Set<string>|null} */
 let __nySeen = null; // the to-dos on screen at the last render; null before the first
@@ -26815,13 +26821,11 @@ async function initBackOfficeRun() {
             const held = await abHeldRestore();
             if (held && __storesBare()) {
                 await loadData(held);
-                try {
-                    todayOpsLine();
-                } catch (e) {}
-                try {
-                    renderNeedsYou();
-                } catch (e) {}
-                boPaintToday();
+                withDutyFrame(() => {
+                    try { todayOpsLine(); } catch (e) {}
+                    try { renderNeedsYou(); } catch (e) {}
+                    boPaintToday();
+                });
             }
         } catch (e) {}
     }
@@ -26866,27 +26870,27 @@ async function initBackOfficeRun() {
         // …and an un-installed Apple device gets its one A2HS nudge (below).
         try { odsA2hsNudge(); } catch (e) {}
     }
-    try {
-        todayOpsLine();
-    } catch (e) {}
     // Refused replays (IDB, so it works offline too) → the Needs-you strip
     // repaints once the mirror lands.
     try {
-        oqRefusedLoad().then(() => renderNeedsYou());
+        const previous = JSON.stringify(__oqRefused);
+        oqRefusedLoad().then(() => {
+            if (previous !== JSON.stringify(__oqRefused)) renderNeedsYou();
+        });
     } catch (e) {}
     // The key safe mirror — the rotation duty reads it, and the next snapshot
     // carries it to the offline morning. Fire-and-forget; a failure keeps the
     // last good copy and mints no duty from ignorance.
     try {
-        keysafeLoad().then(() => renderNeedsYou());
+        const previous = JSON.stringify([__keysafe, __keysafeDays]);
+        keysafeLoad().then(() => {
+            if (previous !== JSON.stringify([__keysafe, __keysafeDays])) renderNeedsYou();
+        });
     } catch (e) {}
     // The mail watch — new customer email raises its push/duty without the
     // owner opening the mailbox (armed once per page; timer + resume probes).
     try {
         chbMailWatch();
-    } catch (e) {}
-    try {
-        renderNeedsYou();
     } catch (e) {}
     // Guest chats for the Needs-you strip: the server's count (one COUNT, not every
     // thread ever). An older server without the action answers 400 — then the list.
@@ -26898,13 +26902,18 @@ async function initBackOfficeRun() {
             })
             .catch(() => apiPost('messages.php', { action: 'threads' }).then((r) => (((r || {}).threads) || []).filter(msgNeedsReply).length))
             .then((n) => {
+                if (__nyChats === n) return;
                 __nyChats = n;
                 renderNeedsYou();
             })
             .catch(() => {});
     } catch (e) {}
-    boPaintToday();
-    renderInbox();
+    withDutyFrame(() => {
+        try { todayOpsLine(); } catch (e) {}
+        try { renderNeedsYou(); } catch (e) {}
+        boPaintToday();
+        renderInbox();
+    });
     try {
         refreshModerationCounts();
     } catch (e) {} // pending reviews/photos/experiences (badges + today card)
@@ -28669,7 +28678,7 @@ async function loadAnalytics(days = 30) {
     wrap.innerHTML = (keep ? keep.outerHTML : '') + skelRows(3);
     let d;
     try {
-        d = await apiGet('track.php?action=summary&days=' + days);
+        d = await apiGet('track.php?action=summary&days=' + days + '&snapshot=1');
     } catch (e) {
         if (ask !== __anaAsk) return;
         wrap.innerHTML = `<p style="font-size:var(--fs-sub);color:var(--text-muted);">Couldn't load analytics${e && e.message ? ' (' + escapeHtml(e.message) + ')' : ''}.</p>`;
@@ -28785,7 +28794,7 @@ async function loadAnalytics(days = 30) {
         cap('From a visit to a booking') +
         `<div class="u-win is-pad ana-funnel">` +
         osHBars(steps.map((s, i) => ({ label: s.label, value: s.value, max: people || 1, valLabel: s.value + (i > 0 && steps[i - 1].value > 0 ? ' · ' + anaPct(s.value, steps[i - 1].value) + '%' : ''), color: 'var(--accent)' }))) +
-        `<div class="ana-foot">Each step’s share is of the step above it.</div></div>`;
+        `<div class="ana-foot">Each step’s share is of the step above it. ${Number(ev.enquiry_closed || 0)} forms closed before sending.</div></div>`;
 
     // ---- the deeper answers fold under their own rows ----
     const ch = Array.isArray(d.channels) ? d.channels : [];

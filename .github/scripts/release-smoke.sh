@@ -21,6 +21,12 @@ check_site() {
             "$scratch/out" >/dev/null || return 1
     local slug
     slug=$(jq -r '[.rates.properties[] | select(.archived != true and .unlisted != true)][0].slug // ""' "$scratch/out") || return 1
+    local feature
+    if [ -d "$dir/assets/releases" ]; then
+        for feature in "$dir"/assets/releases/*/*.js; do
+            get "${feature#*/}" && cmp -s "$feature" "$scratch/out" || return 1
+        done
+    fi
     if [[ "$slug" =~ ^[a-z0-9-]+$ ]]; then
         get "cottages/$slug?release=$release" && grep -Fq 'id="seo-graph"' "$scratch/out" &&
             grep -Fq "$asset" "$scratch/out" || return 1

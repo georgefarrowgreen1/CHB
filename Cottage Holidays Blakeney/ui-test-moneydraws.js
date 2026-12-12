@@ -112,6 +112,20 @@ const ok = (b, m) => {
         await page.waitForFunction(() => /** @type {any} */ (window).__pmIdle === true, null, { timeout: 15000 }).catch(() => {});
         await later(400);
     };
+    // ---- 1. one draw for the page's answers ----
+    console.log('1. opening Payments draws the held copy, then its answers together');
+    await zero();
+    await page.evaluate(() => openAccounts());
+    await page.waitForFunction(() => (document.querySelector('#pm-list .pm-books-top b')?.textContent || '').trim() === '£576.40'
+        && (document.querySelector('#pm-list [data-fig="bank"]')?.textContent || '').trim() === '£1,234.56', null, { timeout: 15000 });
+    await later(400);
+    const w1 = await writes();
+    const s1 = await shown();
+    ok(w1 === 2, `the list was written twice: the held copy, then the answers together (${w1}; it was once per answer)`);
+    ok(s1.books === '£576.40' && s1.bank === '£1,234.56', `…and that one draw carries the summary and the bank (books ${s1.books}, bank ${s1.bank})`);
+    ok(asked.summary === 1 && asked.bank === 1 && asked.split === 1, `…each answer asked for once (summary ${asked.summary}, bank ${asked.bank}, split ${asked.split})`);
+
+    // The first opening replaces the lazy loader. Observe the installed function from here on.
     // pmLoad's own completion, read from outside: the stamp it took and the promise it returns.
     await page.evaluate(() => {
         const W = /** @type {any} */ (window);
@@ -124,17 +138,6 @@ const ok = (b, m) => {
             return p;
         };
     });
-
-    // ---- 1. one draw for the page's answers ----
-    console.log('1. opening Payments draws the held copy, then its answers together');
-    await zero();
-    await page.evaluate(() => openAccounts());
-    await settle();
-    const w1 = await writes();
-    const s1 = await shown();
-    ok(w1 === 2, `the list was written twice: the held copy, then the answers together (${w1}; it was once per answer)`);
-    ok(s1.books === '£576.40' && s1.bank === '£1,234.56', `…and that one draw carries the summary and the bank (books ${s1.books}, bank ${s1.bank})`);
-    ok(asked.summary === 1 && asked.bank === 1 && asked.split === 1, `…each answer asked for once (summary ${asked.summary}, bank ${asked.bank}, split ${asked.split})`);
 
     // ---- 2. nothing changed: nothing rewritten ----
     console.log('2. a second visit with nothing changed rewrites nothing');
@@ -247,7 +250,9 @@ const ok = (b, m) => {
     console.log('6. a booking\'s money is worked out once per load');
     const money = await page.evaluate(async () => {
         const W = /** @type {any} */ (window);
-        await loadData(); // a load: every booking is a fresh record with nothing kept beside it
+        await loadData();
+        // Force a genuinely cold calculation. A refresh now transfers known prices.
+        Object.values(dbBookings).flat().forEach((b) => __chbMoney.delete(b));
         const n = { due: 0, ps: 0, held: 0 };
         const wrap = (name, k) => { const f = W[name]; W[name] = function (...a) { n[k]++; return f.apply(this, a); }; return () => { W[name] = f; }; };
         const undo = [wrap('bookingDueNow', 'due'), wrap('paymentSummaryNow', 'ps'), wrap('damageHeldNow', 'held')];
@@ -256,12 +261,27 @@ const ok = (b, m) => {
         n.due = n.ps = n.held = 0;
         for (let i = 0; i < 3; i++) { renderNeedsYou(); renderBookings(); pmRender(); }
         const again = Object.assign({}, n);
+        await loadData();
+        n.due = n.ps = n.held = 0;
+        renderNeedsYou(); renderBookings(); pmRender();
+        const refreshed = Object.assign({}, n);
+        const [pk, list] = Object.entries(dbBookings).find(([, items]) => items.length);
+        const stay = list[0];
+        const before = stay.depositPaid;
+        stay.depositPaid = Number(before || 0) + 10;
+        const count = n.due;
+        bookingDue(pk, stay);
+        const invalidated = n.due > count;
+        stay.depositPaid = before;
         undo.forEach((f) => f());
-        return { first, again, bookings: Object.values(dbBookings).reduce((s, l) => s + l.length, 0) };
+        return { first, again, refreshed, invalidated, bookings: Object.values(dbBookings).reduce((s, l) => s + l.length, 0) };
     });
     ok(money.first.due >= 1 && money.first.due <= money.bookings && money.first.ps <= money.bookings && money.first.held <= money.bookings,
         `three renders of Today and Payments worked each booking out at most once (due ${money.first.due}, summary ${money.first.ps}, held ${money.first.held} for ${money.bookings} bookings)`);
     ok(money.again.due === 0 && money.again.ps === 0 && money.again.held === 0, `…and three more worked out nothing (${JSON.stringify(money.again)})`);
+
+    ok(money.refreshed.due === 0 && money.refreshed.ps === 0 && money.refreshed.held === 0, 'A refresh reuses prices on unchanged records');
+    ok(money.invalidated, 'A changed receipt invalidates its own calculation');
 
     // ---- 7. Today at rest ----
     console.log('7. Today at rest with a guest staying');

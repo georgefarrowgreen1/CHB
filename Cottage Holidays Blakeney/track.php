@@ -58,6 +58,10 @@ if ($method === 'GET' && ($_GET['action'] ?? '') === 'summary') {
     require_admin();
     $days = max(1, min(365, (int) ($_GET['days'] ?? 30)));
     try {
+        if (($_GET['snapshot'] ?? '') === '1' && in_array($days, [7, 14, 30, 60, 90, 365], true)) {
+            require_once __DIR__ . '/sync-store.php';
+            json_out(cached_report('analytics-' . $days, [], 60, fn() => analytics_summary($days)));
+        }
         json_out(analytics_summary($days));
     } catch (\Throwable $e) {
         json_out(
@@ -126,7 +130,7 @@ if ($method === 'POST') {
     $event = preg_replace('/[^a-z_]/', '', strtolower((string) ($in['event'] ?? '')));
     $event = $event === '' ? null : substr($event, 0, 40);
     // Only a known set of events may be stored (so the column can't be spammed).
-    if ($event !== null && !in_array($event, ['book_click', 'enquiry_open', 'enquiry_submit', 'pay_start'], true)) {
+    if ($event !== null && !in_array($event, ['book_click', 'enquiry_open', 'enquiry_submit', 'enquiry_closed', 'pay_start'], true)) {
         json_out(['ok' => true]);
     }
 

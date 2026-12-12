@@ -321,8 +321,16 @@ foreach (['lastRestore' => 'Backup restore test', 'lastSent' => 'Encrypted copy 
     $when = strtotime((string) ($backupHealth[$key] ?? ''));
     $latest = !empty($backupHealth[$key === 'lastSent' ? 'offsite' : 'restoreChecked']);
     $fresh = $latest && $when && $when > time() - 8 * 86400;
-    add($checks, 'Automation', $label, $fresh ? 'ok' : 'warn',
-        $when ? 'Last ' . gmdate('d M H:i', $when) . ' UTC' : 'Awaiting confirmation');
+    $detail = $when ? 'Last confirmed ' . gmdate('d M H:i', $when) . ' UTC' : 'No confirmation yet. Next scheduled backup will check this.';
+    if (!$latest && !empty($backupHealth['verified'])) {
+        $detail = $key === 'lastRestore' ? 'Database saved. The host could not confirm a temporary restore.'
+            : 'Database saved. Check the backup passphrase, size and delivery settings.';
+    }
+    if ($key === 'lastSent' && !$fresh && !(defined('BACKUP_PASSPHRASE') && strlen((string) BACKUP_PASSPHRASE) >= 12)
+        && content_value('backup-passphrase') === '') {
+        $detail = 'Set a backup passphrase in Manage to enable encrypted delivery.';
+    }
+    add($checks, 'Automation', $label, $fresh ? 'ok' : 'warn', $detail);
 }
 
 // The single most important thing to know is silent: is the daily cron running?
@@ -635,6 +643,16 @@ try {
 }
 $insights['automation']['attempts'] = $attempts;
 try {
+    $history = job_history(db());
+    $insights['automation']['history'] = $history;
+    $insights['automation']['external'] = defined('CRON_HEARTBEAT_URL') && CRON_HEARTBEAT_URL;
+    $gaps = array_filter($history, fn($day) => in_array($day['state'], ['missed', 'overdue'], true));
+    if ($gaps) {
+        add($checks, 'Automation', 'Missed days', 'warn', implode(', ', array_column($gaps, 'day')) . ' UTC. Review any outstanding guest or payment work.');
+    }
+} catch (Throwable $e) {
+}
+try {
     $insights['slow'] = db()->query('SELECT route, SUM(breaches) AS breaches, MAX(max_query_ms) AS queryMs, MAX(max_request_ms) AS requestMs
         FROM slow_endpoints WHERE day_utc >= UTC_DATE() - INTERVAL 6 DAY GROUP BY route ORDER BY breaches DESC LIMIT 8')->fetchAll(PDO::FETCH_ASSOC);
 } catch (Throwable $e) {
@@ -689,6 +707,7 @@ try {
         }
     }
     $insights['storage'] = ['dbBytes' => (int) ($dbRow['b'] ?? 0), 'uploadsBytes' => $up];
+    $insights['storage']['next90'] = storage_projection(db());
 } catch (\Throwable $e) {
 }
 // 5) Deliverability — failed email sends logged in the last week.

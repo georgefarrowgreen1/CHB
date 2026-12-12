@@ -65,6 +65,11 @@ if [ "$BUILD" = 1 ]; then
     # sw.js are untouched.
     node "$OUT/strip-comments.js" "$OUT" --verify
     rm -f "$OUT/strip-comments.js"
+    # Assets are content-addressed, so an open page can finish an older build.
+    if grep -q 'function chbFeature(' "$OUT/app.js"; then
+        node "$(dirname "$0")/split-frontend.js" "$OUT"
+        find "$OUT/assets/releases" -type f -name '*.js' -exec brotli -f -q 9 -k {} \;
+    fi
     # Precompressed brotli beside every top-level js/css (the host negotiates only
     # gzip; .htaccess serves these to brotli-capable browsers). Not sw.js: it must stay
     # no-cache, and an immutable stale sw.js.br would freeze service-worker updates.
